@@ -32,12 +32,21 @@ vmid=$1; phase=$2
 unit=cmp100-helper-$vmid
 log() { logger -t cmp100-hook "VM $vmid $phase: $*"; }
 
-stop_helper() {
-  if systemctl is-active -q "$unit" 2>/dev/null; then
-    systemctl stop "$unit" 2>/dev/null; log "helper stopped"
+# Stop a transient unit and log the real outcome: after the NMI incident the journal must show
+# whether the helper was really gone before QEMU/vfio reset the card.
+stop_unit() {
+  local u=$1 what=$2 out rc
+  if systemctl is-active -q "$u" 2>/dev/null; then
+    out=$(systemctl stop "$u" 2>&1); rc=$?
+    if [ "$rc" -eq 0 ] && ! systemctl is-active -q "$u" 2>/dev/null; then
+      log "$what stopped"
+    else
+      log "ERROR: $what NOT stopped (systemctl stop $u rc=$rc${out:+: $out}; state now: $(systemctl is-active "$u" 2>&1))"
+    fi
   fi
-  systemctl reset-failed "$unit" 2>/dev/null
+  systemctl reset-failed "$u" 2>/dev/null
 }
+stop_helper() { stop_unit "$unit" helper; }
 
 case "$phase" in
 pre-start|post-stop|pre-stop)

@@ -4,13 +4,15 @@ Author: 6Robert123. Scope is GP100/Pascal CMP 100-100. GV100/Volta CMP100-210 an
 
 ## Experimental anchor
 
+The later native patch, including Gen2 ×16 after the coupling capacitors are fitted, is on the [main page](../README.md). The record below is the earlier post-init trial.
+
 The [separated MAX16 experiment](../research/archive/evidence_20261031_cmp02_x16/separated_max_native_width_01/execution_01/RESULT_RU.md) changed advertised `LnkCap` from `00453c11` to `00453d01`. Three separated read pairs confirmed cap16 before a single native command2. The command read `80089010` over 40 bounded polls and timed out. A 90-second paired endpoint/root observer retained 450 rows, all Gen1 x1. [Raw stdout](../research/archive/evidence_20261031_cmp02_x16/separated_max_native_width_01/execution_01/raw_capture/run_01/stdout.txt) and [paired samples](../research/archive/evidence_20261031_cmp02_x16/separated_max_native_width_01/execution_01/raw_capture/run_01/endpoint_root_linksta.jsonl) are included as redacted copies. See the [recovery record](../research/archive/evidence_20261031_cmp02_x16/separated_max_native_width_01/execution_01/RECOVERY_RESULT_RU.md) and [PMU-label correction](../research/archive/evidence_20261031_cmp02_x16/separated_max_native_width_01/confound_audit_01/RESULT_RU.md).
 
 This is a post-initialization experiment. A changed maximum capability is not a negotiated physical link. It does not establish preboot policy equivalence, an absolute fuse barrier, or a physical-only root cause.
 
 ## Hardware photos: the modded card used for the width experiment
 
-These photos show the CMP 100-100 board on which the x16 width experiment was run. They document the hardware state only. With this board the link still trained at **Gen1 x1**, so the photos are not evidence that Gen2 or x16 works. Metadata was stripped, the images were resized, and the full-edge photo was cropped.
+These photos show the coupling capacitors along the PCIe edge. x16 was measured only after this row was populated. Empty pads train only as wide as the lanes that have capacitors, usually x1. Metadata was stripped, the images were resized, and the full-edge photo was cropped.
 
 ![Full PCIe edge: a row of small pads above the x16 fingers, populated with components](photos/cmp100-pcie-edge-full-x16-caps.jpg)
 

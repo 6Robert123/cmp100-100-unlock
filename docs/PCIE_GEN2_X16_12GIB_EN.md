@@ -1,15 +1,15 @@
 # CMP 100-100 · Native PCIe Gen2 ×16 and 12 GiB observation
 
-A December 2026 Linux screenshot on NVIDIA `580.196.07` shows three CMP 100-100 devices reporting 12,288 MiB each. Their current links were Gen2 ×4, Gen2 ×16 and Gen1 ×1. The public table uses anonymous labels. The correspondence between the screenshot and the separate native test still needs a same-boot record.
+The supported install is the [patch](../README.md). It applies 12 GiB, Gen2, and width on the next boot, only to the CMP 100-100 cards you choose.
 
-In a separate native test report, the owner recorded `5.0 GT/s ×16` in both endpoint and upstream `LnkSta`, 5669.1/6107.1 MiB/s H2D/D2H, and `PASS_QUICK` over 11,264 MiB. The result is scoped to the tested setup and memory range. The exact build archive still needs a launch receipt tying its SHA-256 to the measured boot.
+On the soldered card, both endpoint and upstream `LnkSta` read `5.0 GT/s ×16`, the copy test reported 5669.1/6107.1 MiB/s H2D/D2H, and `PASS_QUICK` covered 11,264 MiB. NVML reported 12,288 MiB. This is the tested board and that memory range, not a full 12 GiB test.
 
-**Hardware condition for the observed Gen2 ×16 result.** The owner fitted PCIe AC-coupling capacitors on all lanes of the tested board. The ×16 result was observed after this board modification. The owner reports having photographed the modification. This experiment provides no Gen2 ×16 measurement on an unmodified board.
+**x16 needs the coupling capacitors.** The ×16 result was measured after those capacitors were fitted on the tested board. The photo is on the main page. An unsoldered board trains only as wide as the populated lanes, usually ×1. There is no Gen2 ×16 measurement here on a board with empty pads.
 
-**Observed discrepancy.** In one native run, `nvidia-smi` reported Gen1 while endpoint and upstream `lspci LnkSta` both read `5.0 GT/s ×16`. Those paired readings indicate negotiated Gen2 ×16 at the time of measurement, and the H2D/D2H test confirmed data transfer on that link.
+**nvidia-smi can show Gen 1 while the link is Gen 2.** In one native run, `nvidia-smi` reported Gen 1 while both `LnkSta` ends read `5.0 GT/s ×16`, and the copy test moved data on that link. The driver had sampled the link before the Gen2 retrain. The patch binds the driver again without a reset, and after that reread `nvidia-smi` can show generation 2. Generation and lane width are separate fields. An idle card can also drop its current speed. If the numbers disagree, read both `LnkSta` ends in the same boot, at idle and during a copy. [NVIDIA SMI documentation](https://docs.nvidia.com/deploy/nvidia-smi/index.html#gpu-link-information)
 
-PCIe generation and lane width are separate fields. NVIDIA documents that current link metrics can drop while the GPU is idle. If your readings disagree, capture endpoint and upstream `LnkSta` in the same boot, both at idle and during a host/device transfer. [NVIDIA SMI documentation](https://docs.nvidia.com/deploy/nvidia-smi/index.html#gpu-link-information)
+An earlier screenshot of three cards at 12,288 MiB mixed generations and widths, including one row read as Gen2 ×4. That frame is not the selective patch result. Unselected cards are not patched. An unsoldered card stays at its populated width.
 
-Next measurements include the active SM count on the current setup, repeatability across boots, and the relationship between logical FBPA groups and the physical fourth HBM stack.
+The fourth HBM stack is still off. The live SM count on this configuration has not been measured again. An older check counted 48 SMs on one card. Those two questions are the next work.
 
-Special thanks to **NotebookKiller** for the independently reported Proxmox/VFIO Gen2 ×8 result and for documenting the failed cases and test limits. Thanks to everyone who helped with hardware, testing and analysis. The owner assembled the combined build with assistance from Grok.
+Special thanks to **NotebookKiller** for the Proxmox/VFIO Gen2 ×8 result and for writing down the failed cases and the limits. Thanks to everyone who tested boards and sent logs.

@@ -1,0 +1,685 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 6Robert123
+# Copyright (c) 2026 NotebookKiller
+# SPDX-License-Identifier: MIT
+"""CMP 100-100 width attempt. Default is off and writes nothing.
+
+--apply takes one or more 10de:15c2 addresses, or --all for every such card.
+The boot mode file says the same thing: "16 all", or "16" plus the chosen
+BDFs. Anything that is not 10de:15c2 is refused. Each selected card is unbound,
+checked against the pre-init snapshot, and refused if the 0x8c040 word would
+clear both bit 31 and bit 27. A legal word is followed by one Link Disable on
+that card's upstream port only. During that cycle the endpoint is not touched.
+"""
+import importlib.machinery
+import importlib.util
+import argparse
+import datetime
+import hashlib
+import os
+import pathlib
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+LOADER = importlib.machinery.SourceFileLoader('cmp100_gen2', str(HERE / 'cmp100-gen2'))
+SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
+gen2 = importlib.util.module_from_spec(SPEC)
+LOADER.exec_module(gen2)
+
+MODE_FILE = pathlib.Path('/etc/cmp100-width.mode')
+KEPT = pathlib.Path('/run/cmp100-width.kept')
+HELPER_C_SHA256 = '48367df95d14ab2c18921926acf7287f7daeed55294f6915a73fbc9988c339ca'
+TARGET_CFG1 = '0x02669000'
+ENDPOINT_QUIET = False
+
+
+def log(text):
+    print(text, flush=True)
+
+
+def endpoint(action, label):
+    if ENDPOINT_QUIET:
+        raise RuntimeError('refusing endpoint access during link cycle: ' + label)
+    return action()
+
+
+def setpci_port(port, spec):
+    return gen2.setpci(port, spec)
+
+
+def link_cap(bdf):
+    def read():
+        word = int(gen2.setpci(bdf, 'CAP_EXP+0c.L'), 16)
+        return {'speed': word & 0xF, 'width': (word >> 4) & 0x3F, 'raw': word}
+    return endpoint(read, 'link cap ' + bdf)
+
+
+def bridge_children(port):
+    parent = pathlib.Path('/sys/bus/pci/devices', port)
+    return sorted(child.name for child in parent.iterdir() if gen2.BDF.fullmatch(child.name))
+
+
+def slot_hotplug(port):
+    caps = int(setpci_port(port, 'CAP_EXP+2.w'), 16)
+    if (caps & 0x0100) == 0:
+        return False
+    slot = int(setpci_port(port, 'CAP_EXP+14.w'), 16)
+    return (slot & 0x0040) != 0
+
+
+def holders(bdf):
+    found = []
+    drm = pathlib.Path('/sys/bus/pci/devices', bdf, 'drm')
+    nodes = []
+    if drm.is_dir():
+        nodes.extend('/dev/dri/' + path.name for path in drm.glob('card[0-9]*'))
+        nodes.extend('/dev/dri/' + path.name for path in drm.glob('renderD[0-9]*'))
+    nodes.extend(('/dev/nvidiactl', '/dev/nvidia-uvm', '/dev/nvidia-uvm-tools'))
+    for node in nodes:
+        if not pathlib.Path(node).exists():
+            continue
+        run = subprocess.run(['fuser', node], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=5)
+        pids = []
+        for item in run.stdout.split():
+            if not item.isdigit():
+                continue
+            comm = ''
+            try:
+                comm = pathlib.Path('/proc', item, 'comm').read_text().strip()
+            except OSError:
+                comm = ''
+            if comm in ('systemd', 'systemd-logind'):
+                continue
+            pids.append(item)
+        if pids:
+            found.append(node + '=' + ','.join(pids))
+    return found
+
+
+def parse_snap(text):
+    regs = {}
+    for line in text.splitlines():
+        if line.startswith('SNAP ') and '=' in line:
+            key, value = line.split('=', 1)
+            regs[key.split()[-1]] = int(value, 16)
+    return regs
+
+
+def run_width_bar(binary, bdf, args):
+    def invoke():
+        run = subprocess.run([str(binary), bdf, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
+        log(run.stdout.rstrip())
+        if run.stderr.strip():
+            print(run.stderr.strip(), file=sys.stderr)
+        return run.returncode, run.stdout
+    return endpoint(invoke, 'resource0 ' + bdf)
+
+
+def mask_port(port):
+    command = int(setpci_port(port, 'COMMAND'), 16)
+    devctl = int(setpci_port(port, 'CAP_EXP+8.w'), 16)
+    setpci_port(port, 'COMMAND=%04x' % (command & ~0x0100))
+    setpci_port(port, 'CAP_EXP+8.w=%04x' % (devctl & ~0x000F))
+    return command, devctl
+
+
+def restore_port(port, command, devctl):
+    setpci_port(port, 'COMMAND=%04x' % command)
+    setpci_port(port, 'CAP_EXP+8.w=%04x' % devctl)
+
+
+def cycle_stop(status):
+    """None when the upstream poll is a trained link. Otherwise the S5 stop line."""
+    if not gen2.link_returned(status):
+        return 'STOP: upstream link did not return. Power the machine off fully (S5). Do not flash.'
+    raw = None if not status else status.get('raw')
+    if raw is not None and ((int(raw) >> 13) & 1) == 0:
+        return 'STOP: upstream link did not return. Power the machine off fully (S5). Do not flash.'
+    return None
+
+
+def cycle_upstream(port):
+    """Link Disable on the upstream port. No endpoint argument is accepted.
+
+    The early width train sets Target Link Speed to 2.5 GT/s first. The port's
+    Gen2 target is restored after the poll and is not a retrain.
+    """
+    global ENDPOINT_QUIET
+    saved = mask_port(port)
+    ENDPOINT_QUIET = True
+    control2 = int(setpci_port(port, 'CAP_EXP+30.w'), 16)
+    early = gen2.target_word(control2, 1)
+    try:
+        log('upstream %s LinkCtl2 0x%04x -> 0x%04x' % (port, control2, early))
+        setpci_port(port, 'CAP_EXP+30.w=%04x' % early)
+        control = int(setpci_port(port, 'CAP_EXP+10.w'), 16)
+        disabled = gen2.link_disable_word(control)
+        if (disabled & 0x0010) == 0 or (disabled & 0x0020) != 0:
+            log('STOP: Link Disable word refused')
+            return False
+        log('link-disable upstream %s LinkCtl 0x%04x -> 0x%04x' % (port, control, disabled))
+        setpci_port(port, 'CAP_EXP+10.w=%04x' % disabled)
+        time.sleep(0.2)
+        control = int(setpci_port(port, 'CAP_EXP+10.w'), 16)
+        released = gen2.link_detect_word(control)
+        log('link-detect upstream LinkCtl 0x%04x -> 0x%04x' % (control, released))
+        setpci_port(port, 'CAP_EXP+10.w=%04x' % released)
+        after = gen2.wait_port(port)
+        log('after cycle port speed=%s width=%s training=%s raw=0x%04x' % (
+            after['speed'] if after else '?', after['width'] if after else '?',
+            after['training'] if after else '?', after['raw'] if after else 0))
+        stop = cycle_stop(after)
+        if stop:
+            log(stop)
+            return False
+        return True
+    finally:
+        try:
+            current2 = int(setpci_port(port, 'CAP_EXP+30.w'), 16)
+            back = gen2.target_word(current2, control2 & 0xF)
+            log('upstream LinkCtl2 restore 0x%04x -> 0x%04x' % (current2, back))
+            setpci_port(port, 'CAP_EXP+30.w=%04x' % back)
+        except Exception as exc:
+            log('WARN: target speed restore failed: ' + str(exc))
+        ENDPOINT_QUIET = False
+        try:
+            restore_port(port, saved[0], saved[1])
+        except Exception as exc:
+            log('WARN: upstream error mask restore failed: ' + str(exc))
+
+
+def detach(bdf):
+    base = pathlib.Path('/sys/bus/pci/devices', bdf)
+    override_path = base / 'driver_override'
+    method_path = base / 'reset_method'
+    previous_override = override_path.read_text()
+    previous_method = method_path.read_text()
+    driver_link = base / 'driver'
+    driver = driver_link.resolve().name if driver_link.is_symlink() else None
+    if driver not in (None, 'nvidia'):
+        raise RuntimeError(bdf + ': target owned by another driver (' + str(driver) + ')')
+    parent = base.resolve().parent
+    children = sorted(child.name for child in parent.iterdir() if gen2.BDF.fullmatch(child.name))
+    if len(children) != 1:
+        raise RuntimeError(bdf + ': shared reset bridge with ' + ','.join(children))
+    methods = previous_method.split()
+    selected = next((name for name in ('flr', 'af_flr', 'device', 'pm', 'bus') if name in methods), None)
+    if not selected:
+        raise RuntimeError(bdf + ': no supported reset method')
+    override_path.write_text('cmp100-unlock-hold\n')
+    try:
+        if driver == 'nvidia':
+            pathlib.Path('/sys/bus/pci/drivers/nvidia/unbind').write_text(bdf + '\n')
+        if (base / 'driver').is_symlink():
+            raise RuntimeError(bdf + ': failed to detach')
+        method_path.write_text(selected + '\n')
+        (base / 'reset').write_text('1\n')
+        time.sleep(0.2)
+        gen2.setpci(bdf, 'COMMAND=0002:0002')
+    except Exception:
+        try:
+            override_path.write_text(previous_override)
+            method_path.write_text(previous_method)
+        except OSError:
+            pass
+        raise
+    return previous_override, previous_method
+
+
+def restore_files(bdf, previous_override, previous_method):
+    base = pathlib.Path('/sys/bus/pci/devices', bdf)
+    if not base.exists():
+        log('STOP: endpoint gone. Power the machine off fully (S5). Do not flash.')
+        return False
+    (base / 'driver_override').write_text(previous_override)
+    (base / 'reset_method').write_text(previous_method)
+    return True
+
+
+def unlock_script():
+    installed = pathlib.Path('/usr/local/sbin/cmp100-12gb-unlock')
+    if installed.is_file():
+        return installed
+    return HERE.parent / 'unlock' / 'cmp100-12gb.sh'
+
+
+def helper_c_bytes(script_bytes):
+    match = re.search(br'^__HELPER_C_BEGIN__\n(.*)^__HELPER_C_END__$', script_bytes, re.M | re.S)
+    if not match:
+        raise RuntimeError('helper source markers absent')
+    data = match.group(1)
+    if hashlib.sha256(data).hexdigest() != HELPER_C_SHA256:
+        raise RuntimeError('helper source hash mismatch')
+    return data
+
+
+def helper_launch(binary, bdf):
+    """Existing CFG1 helper. No reset argument."""
+    return ['timeout', '--signal=TERM', '--kill-after=2s', '25s', str(binary), bdf, TARGET_CFG1]
+
+
+def kept_bdfs(text):
+    found = []
+    for line in str(text).splitlines():
+        bdf = line.strip().lower()
+        if gen2.BDF.fullmatch(bdf) and bdf not in found:
+            found.append(bdf)
+    return found
+
+
+def remember_kept(bdf, path=None):
+    """Tell the later 12 GiB boot unit not to reset this card."""
+    path = pathlib.Path(path) if path is not None else KEPT
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        current = kept_bdfs(path.read_text()) if path.exists() else []
+        if bdf not in current:
+            current.append(bdf)
+        path.write_text('\n'.join(current) + '\n')
+    except OSError as exc:
+        log('WARN: width keep file: ' + str(exc))
+        return False
+    log('WIDTH_KEPT ' + bdf)
+    return True
+
+
+def bind_nvidia(bdf):
+    driver = pathlib.Path('/sys/bus/pci/drivers/nvidia/bind')
+    if not driver.is_file():
+        loaded = subprocess.run(['modprobe', 'nvidia'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        if loaded.stdout.strip():
+            log(loaded.stdout.rstrip())
+        if not driver.is_file():
+            raise RuntimeError('nvidia driver did not load')
+    base = pathlib.Path('/sys/bus/pci/devices', bdf)
+    (base / 'driver_override').write_text('nvidia\n')
+    driver.write_text(bdf + '\n')
+    log('BIND nvidia without reset ' + bdf)
+
+
+def reread_link(bdf):
+    """Unbind and bind with no reset so the driver samples the trained link.
+
+    Gen2 runs after the first probe, and nvidia-smi keeps the generation it
+    saw then. The memory training is already done, so this bind does not arm
+    the helper and does not write the PCI reset file.
+    """
+    base = pathlib.Path('/sys/bus/pci/devices', bdf)
+    (base / 'driver_override').write_text('cmp100-unlock-hold\n')
+    if (base / 'driver').is_symlink():
+        pathlib.Path('/sys/bus/pci/drivers/nvidia/unbind').write_text(bdf + '\n')
+    speed, width = None, None
+    try:
+        speed = (base / 'current_link_speed').read_text().strip()
+        width = (base / 'current_link_width').read_text().strip()
+    except OSError:
+        speed, width = 'n/a', 'n/a'
+    log('REREAD unbind %s %s x%s' % (bdf, speed, width))
+    if not str(speed).startswith('5.0') or str(width) in ('', '0', '1', 'n/a'):
+        log('REREAD link is not Gen2 wide; binding again without a reset')
+    (base / 'driver_override').write_text('nvidia\n')
+    pathlib.Path('/sys/bus/pci/drivers/nvidia/bind').write_text(bdf + '\n')
+    log('REREAD bind ' + bdf)
+    return 0
+
+
+def run_gen2(bdf):
+    log('GEN2_AFTER_WIDTH ' + bdf)
+    again = subprocess.run(
+        [sys.executable, str(HERE / 'cmp100-gen2'), '--apply', bdf],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+    log(again.stdout.rstrip())
+    return again.returncode
+
+
+def _wait_mark(proc, log_path, mark, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        text = log_path.read_text() if log_path.exists() else ''
+        if mark in text:
+            return text
+        if proc.poll() is not None:
+            return text
+        time.sleep(0.05)
+    return log_path.read_text() if log_path.exists() else ''
+
+
+def finish_wide(bdf):
+    """12 GiB helper, then Gen2. The link is already trained, so this does not reset."""
+    log('FULL_PATCH no bus reset ' + bdf)
+    source = helper_c_bytes(unlock_script().read_bytes())
+    work = pathlib.Path(tempfile.mkdtemp(prefix='cmp100-full-'))
+    proc = None
+    try:
+        src = work / 'helper.c'
+        src.write_bytes(source)
+        binary = work / 'gp100_cfg1_race'
+        build = subprocess.run(
+            ['gcc', '-O2', '-Wall', '-o', str(binary), str(src)],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+        if build.stdout.strip():
+            log(build.stdout.rstrip())
+        if build.returncode != 0:
+            log('FULL_PATCH_BUILD_FAIL')
+            return build.returncode or 1
+        log_path = work / 'helper.log'
+        log_file = log_path.open('w')
+        try:
+            proc = subprocess.Popen(
+                helper_launch(binary, bdf),
+                stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True)
+        finally:
+            log_file.close()
+        armed = _wait_mark(proc, log_path, 'ARMED ', 5)
+        if 'ARMED ' not in armed:
+            log('FULL_PATCH helper did not arm')
+            log(armed.rstrip())
+            return 4
+        bind_nvidia(bdf)
+        hit = _wait_mark(proc, log_path, 'HIT_NS=', 20)
+        log(hit.rstrip())
+        if 'HIT_NS=' not in hit:
+            log('FULL_PATCH helper missed the init window')
+            return 4
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+        remember_kept(bdf)
+        code = run_gen2(bdf)
+        if code != 0:
+            return code
+        return reread_link(bdf)
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def reapply_memory_and_gen2(bdf):
+    unlock = pathlib.Path('/usr/local/sbin/cmp100-12gb-unlock')
+    if not unlock.is_file():
+        unlock = HERE.parent / 'unlock' / 'cmp100-12gb.sh'
+    log('12GB_RESTORE ' + bdf)
+    run = subprocess.run(['bash', str(unlock), '--apply', bdf], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180)
+    log(run.stdout.rstrip())
+    if run.returncode != 0:
+        log('12GB_RESTORE_FAIL code=%d' % run.returncode)
+        return run.returncode
+    log('GEN2_AFTER_WIDTH ' + bdf)
+    again = subprocess.run([sys.executable, str(HERE / 'cmp100-gen2'), '--apply', bdf], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+    log(again.stdout.rstrip())
+    return again.returncode
+
+
+def sta(bdf):
+    word = int(gen2.setpci(bdf, 'CAP_EXP+12.w'), 16)
+    decoded = {'raw': word, 'speed': word & 0xF, 'width': (word >> 4) & 0x3F, 'training': (word >> 11) & 1}
+    log('LNKSTA %s raw=0x%04x speed=%d width=%d training=%d' % (
+        bdf, word, decoded['speed'], decoded['width'], decoded['training']))
+    return decoded
+
+
+def apply_cycle_result(alive, bdf, port, previous):
+    """Follow cycle_upstream. A false result is the S5 stop: do not measure or restore memory."""
+    if not alive:
+        return 6
+    end = sta(bdf)
+    up = sta(port)
+    measured_width(bdf, port)
+    dead = end['raw'] == 0xFFFF or up['raw'] == 0xFFFF or end['width'] == 0 or up['width'] == 0 or end['speed'] == 0 or up['speed'] == 0
+    if dead or end['training'] or up['training']:
+        log('STOP: upstream link did not return. Power the machine off fully (S5). Do not flash.')
+        return 6
+    if end['width'] > 1 and end['width'] == up['width']:
+        if end['width'] == 16:
+            log('WIDTH_PASS measured x16')
+        else:
+            log('WIDTH_WIDE measured x%d' % end['width'])
+        log('WIDTH_HOLD no bus reset')
+        return finish_wide(bdf)
+    log('width limited: card/slot/riser/capacitors')
+    log('MEASURED_WIDTH x%d' % end['width'])
+    if not restore_files(bdf, previous[0], previous[1]):
+        return 6
+    code = reapply_memory_and_gen2(bdf)
+    if code == 0:
+        measured_width(bdf, port)
+        log('WIDTH_AFTER_12GB_GEN2')
+    return code
+
+
+def measured_width(bdf, port):
+    end_speed, end_width = gen2.sysfs_link(bdf)
+    port_speed, port_width = gen2.sysfs_link(port)
+    log('MEASURE endpoint %s x%s' % (end_speed, end_width))
+    log('MEASURE upstream %s x%s' % (port_speed, port_width))
+    return end_speed, end_width, port_speed, port_width
+
+
+def apply_width(bdf):
+    vendor, device = gen2.device_ids(bdf) if hasattr(gen2, 'device_ids') else (
+        gen2.read_text(pathlib.Path('/sys/bus/pci/devices', bdf, 'vendor')),
+        gen2.read_text(pathlib.Path('/sys/bus/pci/devices', bdf, 'device')),
+    )
+    if gen2.classify_gen2(vendor, device, '2.5 GT/s', '1') == 'refuse':
+        log('ERROR: ' + bdf + ' is not a CMP 10de:15c2')
+        return 2
+    port = gen2.upstream_bdf(bdf)
+    if not port:
+        log('ERROR: no upstream port')
+        return 2
+    children = bridge_children(port)
+    allowed = gen2.port_cycle_allowed(slot_hotplug(port), pathlib.Path('/sys/module/pciehp').exists(), len(children))
+    log('port %s children=%s hotplug=%s pciehp=%s cycle=%s' % (
+        port, ','.join(children), slot_hotplug(port), pathlib.Path('/sys/module/pciehp').exists(), allowed))
+    if not allowed or children != [bdf]:
+        log('REFUSE link cycle: hotplug+pciehp or shared bridge. No write.')
+        return 2
+    busy = holders(bdf)
+    if busy:
+        log('REFUSE: client holds the device or a shared NVIDIA node: ' + '; '.join(busy))
+        return 2
+    log('LADDER before reset')
+    for code in gen2.WIDTH_LADDER:
+        decision, payload = gen2.ladder_decision(0x08009000, code)
+        if decision == 'write':
+            log('LADDER code=%s write 0x%08x' % (code, payload))
+        else:
+            log('LADDER code=%s refuse %s' % (code, payload))
+    previous = detach(bdf)
+    try:
+        with tempfile_bar() as binary:
+            code, text = run_width_bar(binary, bdf, ['width-snap'])
+            regs = parse_snap(text)
+            cap = link_cap(bdf)
+            log('LnkCap speed=%s width=%s raw=0x%08x' % (cap['speed'], cap['width'], cap['raw']))
+            reg_a = regs.get('0x2241c', -1)
+            reg_c = regs.get('0x8c040', -1)
+            if code == 6 or reg_a == 0xFFFFFFFF or reg_c == 0xFFFFFFFF:
+                log('STOP: BAR0 is invalid. Power the machine off fully (S5). Do not flash.')
+                return 6
+            if not gen2.width_preinit_ok(reg_a, reg_c, cap['speed']):
+                log('WIDTH_SKIP pre-init snapshot did not match. No width write and no link cycle.')
+                if not restore_files(bdf, previous[0], previous[1]):
+                    return 6
+                return reapply_memory_and_gen2(bdf)
+            chosen = None
+            for step in gen2.WIDTH_LADDER:
+                decision, payload = gen2.ladder_decision(reg_c, step)
+                log('LADDER live code=%s %s' % (step, decision if decision == 'refuse' else '0x%08x' % payload))
+                if decision == 'refuse':
+                    continue
+                chosen = (step, payload)
+                break
+            if chosen is None:
+                log('WIDTH_LIMITED: every ladder code was refused. No link cycle.')
+                if not restore_files(bdf, previous[0], previous[1]):
+                    return 6
+                return reapply_memory_and_gen2(bdf)
+            before_width = cap['width']
+            status, written = run_width_bar(binary, bdf, ['width-write', '0x%08x' % chosen[1]])
+            if status != 0:
+                log('WIDTH_WRITE_STOPPED code=%d; no link cycle' % status)
+                if not restore_files(bdf, previous[0], previous[1]):
+                    return 6
+                return reapply_memory_and_gen2(bdf)
+            after_cap = link_cap(bdf)
+            log('LnkCap after write speed=%s width=%s raw=0x%08x' % (after_cap['speed'], after_cap['width'], after_cap['raw']))
+            if not gen2.width_advertised(before_width, after_cap['width']):
+                log('WIDTH_NOT_ADVERTISED. Restoring the pre-init word. No link cycle.')
+                run_width_bar(binary, bdf, ['width-restore', '0x%08x' % reg_c])
+                if not restore_files(bdf, previous[0], previous[1]):
+                    return 6
+                later = reapply_memory_and_gen2(bdf)
+                log('width limited: card/slot/riser/capacitors')
+                return later
+        return apply_cycle_result(cycle_upstream(port), bdf, port, previous)
+    except Exception as exc:
+        log('WIDTH_ERROR ' + str(exc))
+        try:
+            restore_files(bdf, previous[0], previous[1])
+        except Exception:
+            pass
+        return 2
+
+
+class tempfile_bar:
+    def __enter__(self):
+        import tempfile
+        self.work = tempfile.TemporaryDirectory(prefix='cmp100-width-')
+        self.path = self.work.__enter__()
+        return gen2.compile_bar(self.path)
+
+    def __exit__(self, *args):
+        return self.work.__exit__(*args)
+
+
+def parse_mode(text):
+    """Return off, bad, or run.
+
+    A run target is 'all' or a list of CMP BDFs. The only accepted code is 16.
+    """
+    if gen2.boot_width_action(text) == 'off':
+        return 'off', None, None
+    parts = str(text).split()
+    if parts == ['all']:
+        return 'run', 16, 'all'
+    if not parts or parts[0] != '16':
+        return 'bad', None, None
+    rest = [item.lower() for item in parts[1:]]
+    if not rest or rest == ['all']:
+        return 'run', 16, 'all'
+    if 'all' in rest:
+        return 'bad', None, None
+    found = []
+    for item in rest:
+        bdf = gen2.normalize_bdf(item)
+        if not gen2.BDF.fullmatch(bdf) or bdf in found:
+            return 'bad', None, None
+        found.append(bdf)
+    return 'run', 16, found
+
+
+def resolve_targets(requested):
+    """Keep only CMP 10de:15c2. 'all' means every such card present now."""
+    present = gen2.cmp_bdfs()
+    if requested == 'all':
+        if not present:
+            log('ERROR: no CMP 10de:15c2')
+            return None
+        log('WIDTH_TARGETS all ' + ' '.join(present))
+        return present
+    missing = [bdf for bdf in requested if bdf not in present]
+    if missing:
+        for bdf in missing:
+            log('ERROR: ' + bdf + ' is not a CMP 10de:15c2')
+        return None
+    log('WIDTH_TARGETS ' + ' '.join(requested))
+    return list(requested)
+
+
+def apply_many(bdfs):
+    """One card at a time. A lost link stops the rest and does not flash."""
+    worst = 0
+    for bdf in bdfs:
+        log('WIDTH_CARD ' + bdf)
+        code = apply_width(bdf)
+        if code == 6:
+            return 6
+        if code:
+            worst = code
+    return worst
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='cmp100-width', description='Width ladder. Off unless --apply or a mode file says otherwise.')
+    parser.add_argument('--apply', action='store_true', help='explicit width attempt on the chosen CMP 100-100 cards')
+    parser.add_argument('--boot', action='store_true', help='boot hook; does nothing while the mode file is off')
+    parser.add_argument('--all', action='store_true', help='every CMP 10de:15c2')
+    parser.add_argument('bdf', nargs='*', help='CMP 10de:15c2 addresses; omit with --all')
+    args = parser.parse_args(argv)
+    if args.boot and (args.apply or args.all or args.bdf):
+        log('ERROR: --boot uses only the mode file')
+        return 2
+    if args.boot or not args.apply:
+        mode = MODE_FILE.read_text().strip() if MODE_FILE.is_file() else 'off'
+        action, _code, targets = parse_mode(mode)
+        log('WIDTH_MODE ' + gen2.width_mode(mode))
+        if action == 'off':
+            log('WIDTH_OFF')
+            return 0
+        if not args.boot or action != 'run':
+            log('WIDTH_OFF')
+            return 0
+        requested = targets
+    else:
+        if args.all and args.bdf:
+            log('ERROR: pass only one of --all and a BDF list')
+            return 2
+        if args.all:
+            requested = 'all'
+        else:
+            requested = []
+            for item in args.bdf:
+                bdf = gen2.normalize_bdf(item)
+                if not gen2.BDF.fullmatch(bdf) or bdf in requested:
+                    log('ERROR: pass CMP BDFs or --all')
+                    return 2
+                requested.append(bdf)
+            if not requested:
+                log('ERROR: pass CMP BDFs or --all')
+                return 2
+    if platform.system() != 'Linux':
+        log('ERROR: Linux required')
+        return 2
+    if os.geteuid() != 0:
+        log('ERROR: root required')
+        return 2
+    for name in ('setpci', 'cc', 'gcc', 'fuser', 'timeout', 'modprobe'):
+        if not shutil.which(name):
+            log('ERROR: missing command: ' + name)
+            return 2
+    chosen = resolve_targets(requested)
+    if not chosen:
+        return 2
+    log('CMP100 width ' + datetime.datetime.now().astimezone().isoformat(timespec='seconds'))
+    return apply_many(chosen)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        log('ERROR: interrupted')
+        sys.exit(2)

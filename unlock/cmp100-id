@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 6Robert123
+# Copyright (c) 2026 NotebookKiller
+# SPDX-License-Identifier: MIT
+"""Read-only list of CMP 100-100 cards. It does not reset, bind, or flash.
+
+Cards are shown by PCI address. GPU UUIDs and board serials are not requested.
+"""
+import importlib.machinery
+import importlib.util
+import pathlib
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+SYS = pathlib.Path('/sys/bus/pci/devices')
+MODE = pathlib.Path('/etc/cmp100-width.mode')
+
+LOADER = importlib.machinery.SourceFileLoader('cmp100_width', str(HERE / 'cmp100-width'))
+SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
+width = importlib.util.module_from_spec(SPEC)
+LOADER.exec_module(width)
+
+
+def read_text(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ''
+
+
+def upstream(bdf):
+    parent = (SYS / bdf).resolve().parent.name
+    if width.gen2.BDF.fullmatch(parent):
+        return parent
+    return ''
+
+
+def link_fields(bdf):
+    base = SYS / bdf
+    fields = {}
+    for name in ('current_link_speed', 'current_link_width', 'max_link_speed', 'max_link_width'):
+        fields[name] = read_text(base / name) or 'n/a'
+    return fields
+
+
+def driver_name(bdf):
+    link = SYS / bdf / 'driver'
+    if link.is_symlink():
+        return link.resolve().name
+    return 'нет'
+
+
+def nvidia_rows():
+    try:
+        run = subprocess.run(
+            ['nvidia-smi', '--query-gpu=index,pci.bus_id,name,memory.total', '--format=csv,noheader'],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if run.returncode != 0:
+        return {}
+    found = {}
+    for line in run.stdout.splitlines():
+        parts = [item.strip() for item in line.split(',')]
+        if len(parts) < 4:
+            continue
+        bdf = width.gen2.normalize_bdf(parts[1])
+        found[bdf] = {'index': parts[0], 'name': parts[2], 'memory': parts[3]}
+    return found
+
+
+def mode_text():
+    if not MODE.exists():
+        return 'off'
+    try:
+        return MODE.read_text().strip() or 'off'
+    except OSError:
+        return 'не прочитан'
+
+
+def selected_bdfs(text, present):
+    action, _code, targets = width.parse_mode(text)
+    if action != 'run':
+        return []
+    if targets == 'all':
+        return list(present)
+    return [bdf for bdf in targets if bdf in present]
+
+
+def main():
+    print('Первичная диагностика CMP 100-100. Только чтение.')
+    present = width.gen2.cmp_bdfs()
+    if not present:
+        print('CMP 10de:15c2 не найдены.')
+        return 0
+    names = nvidia_rows()
+    text = mode_text()
+    chosen = selected_bdfs(text, present)
+    print('Файл режима: ' + text)
+    for bdf in present:
+        info = names.get(bdf, {})
+        product = info.get('name', 'имя драйвера недоступно')
+        index = info.get('index', 'n/a')
+        memory = info.get('memory', 'n/a')
+        fields = link_fields(bdf)
+        port = upstream(bdf)
+        port_fields = link_fields(port) if port else None
+        mark = 'да' if bdf in chosen else 'нет'
+        print('%s  %s  nvidia=%s' % (bdf, product, index))
+        print('  память %s, драйвер %s' % (memory, driver_name(bdf)))
+        print('  сейчас %s x%s' % (fields['current_link_speed'], fields['current_link_width']))
+        if port_fields:
+            print('  слот до %s x%s' % (port_fields['max_link_speed'], port_fields['max_link_width']))
+        print('  в патче: %s' % mark)
+    if chosen:
+        print('Сейчас в патче: ' + ' '.join(chosen))
+    else:
+        print('Сейчас патч ни на одну карту не записан.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

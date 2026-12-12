@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 6Robert123
+# Copyright (c) 2026 NotebookKiller
+# SPDX-License-Identifier: MIT
+"""Remove the installed CMP100 boot path.
+
+Deletes the managed units and installed files for width, Gen2, the status
+report, and the 12 GiB boot entry. It also deletes /etc/cmp100-width.mode and
+/run/cmp100-width.kept. It does not reset the GPU, flash SPI, or delete the
+git checkout. The live capacity and link width stay until the next boot.
+"""
+import os
+import pathlib
+import platform
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+KEPT = pathlib.Path('/run/cmp100-width.kept')
+
+
+def main():
+    if platform.system() != 'Linux' or os.geteuid() != 0:
+        print('Запуск: sudo python3 unlock/cmp100-remove')
+        print('Нужен root на Linux. Ничего не удалено.')
+        return 2
+    boot = HERE / 'cmp100-boot'
+    run = subprocess.run([sys.executable, str(boot), '--uninstall'], text=True)
+    if KEPT.exists():
+        try:
+            KEPT.unlink()
+            print('REMOVED ' + str(KEPT))
+        except OSError as exc:
+            print('WARN: ' + str(KEPT) + ' ' + str(exc))
+    if run.returncode != 0:
+        print('Удаление остановилось. Карта не сброшена и не прошита.')
+        return run.returncode
+    print('Сняты установленные unit и файлы автозапуска.')
+    print('Каталог с исходниками не удалён. Журналы в /var/log не удалены.')
+    print('Карта не сброшена и не прошита. 12 ГиБ и ширина держатся до следующей перезагрузки.')
+    print('После перезагрузки без этих unit карта снова инициализируется как 6144 МиБ и штатная ширина.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

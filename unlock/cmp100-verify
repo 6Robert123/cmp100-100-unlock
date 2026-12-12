@@ -1,0 +1,411 @@
+#!/usr/bin/env python3
+# CMP 100-100 read-only report. Copyright (c) 2026 6Robert123. MIT.
+"""Report measured PCIe link, capacity, alias check and pinned copy rate.
+
+Selects only PCI 10de:15c2. Does not reset devices, unbind the driver, or
+write firmware. A CUDA run may set the power limit to 140 W and restores the
+previous limit afterwards. Exit 1 when a measurement fails. Exit 2 when a
+requested measurement could not be taken.
+"""
+import argparse
+import datetime
+import os
+import pathlib
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+BDF = re.compile(r'[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]')
+STA = re.compile(
+    r'LnkSta:\s+Speed\s+([0-9.]+)GT/s(?:\s+\((ok|downgraded)\))?,\s+Width\s+(x\d+)(?:\s+\((ok|downgraded)\))?'
+)
+CAP = re.compile(r'LnkCap:.*?Speed\s+([0-9.]+)GT/s,\s+Width\s+(x\d+)')
+TARGET_MIB = 12288
+
+
+def parse_link(text):
+    sta = STA.search(text)
+    cap = CAP.search(text)
+    out = {
+        'speed': sta.group(1) if sta else None,
+        'speed_flag': sta.group(2) if sta else None,
+        'width': sta.group(3) if sta else None,
+        'width_flag': sta.group(4) if sta else None,
+        'cap_speed': cap.group(1) if cap else None,
+        'cap_width': cap.group(2) if cap else None,
+        'uesta': flagged(text, 'UESta'),
+        'cesta': flagged(text, 'CESta'),
+        'driver': None,
+    }
+    for line in text.splitlines():
+        if 'Kernel driver in use:' in line:
+            out['driver'] = line.split(':', 1)[1].strip()
+            break
+    return out
+
+
+def flagged(text, label):
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(label + ':'):
+            bad = []
+            for tok in stripped.split(':', 1)[1].split():
+                if tok.endswith('+'):
+                    bad.append(tok[:-1])
+            return bad
+    return None
+
+
+def gen2_status(speed):
+    if speed is None:
+        return 'not measured'
+    return 'PASS' if float(speed) >= 5.0 else 'FAIL'
+
+
+def width_status(width):
+    if not width:
+        return 'not measured'
+    return width + ' (measured)'
+
+
+def capacity_status(mib):
+    if mib is None:
+        return 'not measured'
+    return 'PASS' if int(mib) == TARGET_MIB else 'FAIL'
+
+
+def normalize_bdf(value):
+    text = value.strip().lower()
+    if text.startswith('00000000:'):
+        text = '0000:' + text[9:]
+    return text
+
+
+def read_text(path):
+    try:
+        return pathlib.Path(path).read_text().strip()
+    except OSError:
+        return ''
+
+
+def cmp_bdfs():
+    found = []
+    root = pathlib.Path('/sys/bus/pci/devices')
+    if not root.is_dir():
+        return found
+    for node in sorted(root.iterdir()):
+        if not BDF.fullmatch(node.name):
+            continue
+        if read_text(node / 'vendor') == '0x10de' and read_text(node / 'device') == '0x15c2':
+            found.append(node.name)
+    return found
+
+
+def upstream_bdf(bdf):
+    parent = pathlib.Path('/sys/bus/pci/devices', bdf).resolve().parent.name
+    return parent if BDF.fullmatch(parent) else None
+
+
+def lspci(bdf):
+    run = subprocess.run(
+        ['lspci', '-D', '-s', bdf, '-vv'],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20,
+    )
+    if run.returncode != 0:
+        raise RuntimeError(run.stderr.strip() or 'lspci failed for ' + bdf)
+    return run.stdout
+
+
+def gpu_rows():
+    run = subprocess.run(
+        ['nvidia-smi', '--query-gpu=index,pci.bus_id,name,memory.total,driver_version,power.limit',
+         '--format=csv,noheader,nounits'],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20,
+    )
+    if run.returncode != 0:
+        raise RuntimeError(run.stderr.strip() or 'nvidia-smi query failed')
+    rows = {}
+    for line in run.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = [part.strip() for part in line.split(',')]
+        if len(parts) != 6:
+            raise RuntimeError('unexpected nvidia-smi row')
+        rows[normalize_bdf(parts[1])] = {
+            'index': parts[0],
+            'name': parts[2],
+            'mib': int(float(parts[3])),
+            'driver_version': parts[4],
+            'power': float(parts[5]),
+        }
+    return rows
+
+
+def busy_indexes():
+    run = subprocess.run(
+        ['nvidia-smi', '--query-compute-apps=gpu_bus_id,pid,process_name', '--format=csv,noheader'],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20,
+    )
+    if run.returncode != 0:
+        return {}
+    found = {}
+    for line in run.stdout.splitlines():
+        if not line.strip() or line.strip().lower() == 'no running processes found':
+            continue
+        parts = [part.strip() for part in line.split(',')]
+        if len(parts) >= 2:
+            found.setdefault(normalize_bdf(parts[0]), []).append(parts[1] + ' ' + (parts[2] if len(parts) > 2 else ''))
+    return found
+
+
+def set_power(index, watts):
+    run = subprocess.run(
+        ['nvidia-smi', '-i', str(index), '-pl', str(int(watts))],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20,
+    )
+    if run.returncode != 0:
+        raise RuntimeError(run.stderr.strip() or run.stdout.strip() or 'power limit change failed')
+
+
+def fan_sites():
+    sites = []
+    root = pathlib.Path('/sys/class/hwmon')
+    if not root.is_dir():
+        return sites
+    for mon in sorted(root.glob('hwmon*')):
+        for pwm in sorted(mon.glob('pwm[0-9]')):
+            if pwm.name[-1].isdigit() and '_' not in pwm.name:
+                enable = pwm.with_name(pwm.name + '_enable')
+                sites.append((pwm, enable if enable.is_file() else None))
+    return sites
+
+
+def kernel_messages(since):
+    run = subprocess.run(
+        ['journalctl', '-k', '--since', '@' + since, '--no-pager', '-o', 'cat'],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30,
+    )
+    if run.returncode != 0:
+        return None
+    hits = []
+    for line in run.stdout.splitlines():
+        low = line.lower()
+        if any(tok in low for tok in ('xid', 'aer', 'nmi', 'pcie bus error', 'rminitadapter')):
+            hits.append(line.strip())
+    return hits
+
+
+def compile_probe(work):
+    binary = pathlib.Path(work) / 'cmp100_verify_mem'
+    src = ROOT / 'validation' / 'cmp100_verify_mem.c'
+    if not src.is_file():
+        raise RuntimeError('missing ' + str(src))
+    if not shutil.which('cc'):
+        raise RuntimeError('missing command: cc')
+    run = subprocess.run(
+        ['cc', '-O2', '-Wall', '-Wextra', '-o', str(binary), str(src), '-ldl'],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60,
+    )
+    if run.returncode != 0:
+        raise RuntimeError(run.stderr.strip() or 'compile failed')
+    return binary
+
+
+def parse_probe(text):
+    out = {}
+    for line in text.splitlines():
+        if '=' not in line or line.startswith('MISMATCH') or line.startswith('PASS_PROGRESS'):
+            continue
+        # One probe line may carry several key=value pairs.
+        for key, value in re.findall(r'([A-Z0-9_]+)=([^\s]+)', line):
+            out[key] = value
+    return out
+
+
+def run_probe(binary, index, full):
+    env = dict(os.environ)
+    env['CUDA_VISIBLE_DEVICES'] = str(index)
+    args = [str(binary)] + (['--full'] if full else [])
+    run = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=3600, env=env)
+    return run.returncode, parse_probe(run.stdout), run.stderr.strip()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='cmp100-verify', description='Read CMP 100-100 link, capacity, alias and copy rate.')
+    parser.add_argument('--no-cuda', action='store_true', help='skip alias and bandwidth')
+    parser.add_argument('--full', action='store_true', help='read every allocated word; slow on a Gen1 link')
+    parser.add_argument('--no-power', action='store_true', help='do not change the power limit')
+    parser.add_argument('bdfs', nargs='*', help='optional CMP BDFs; default is every 10de:15c2')
+    args = parser.parse_args(argv)
+    if platform.system() != 'Linux':
+        print('ERROR: Linux required')
+        return 2
+    for name in ('lspci', 'nvidia-smi'):
+        if not shutil.which(name):
+            print('ERROR: missing command: ' + name)
+            return 2
+    selected = [normalize_bdf(b) for b in args.bdfs] or cmp_bdfs()
+    if not selected:
+        print('ERROR: no CMP 10de:15c2')
+        return 2
+    if any(not BDF.fullmatch(b) for b in selected):
+        print('ERROR: invalid BDF')
+        return 2
+    known = set(cmp_bdfs())
+    if any(b not in known for b in selected):
+        print('ERROR: requested device is not a CMP 10de:15c2')
+        return 2
+    try:
+        rows = gpu_rows()
+    except (OSError, RuntimeError, ValueError) as exc:
+        print('ERROR: ' + str(exc))
+        return 2
+    since = subprocess.run(['date', '+%s'], stdout=subprocess.PIPE, text=True, timeout=5).stdout.strip()
+    print('CMP100 verify ' + datetime.datetime.now().astimezone().isoformat(timespec='seconds'))
+    print('kernel: ' + platform.release())
+    versions = sorted({rows[b]['driver_version'] for b in selected if b in rows})
+    print('driver: ' + (versions[0] if versions else 'not measured'))
+    print('cards: ' + str(len(selected)))
+    fails = []
+    holes = []
+    busy = busy_indexes()
+    binary = None
+    work = None
+    if not args.no_cuda:
+        try:
+            work = tempfile.TemporaryDirectory(prefix='cmp100-verify-')
+            binary = compile_probe(work.name)
+        except (OSError, RuntimeError) as exc:
+            print('CUDA probe: not measured (' + str(exc) + ')')
+            holes.append('cuda')
+            binary = None
+    for bdf in selected:
+        print('')
+        row = rows.get(bdf)
+        print(bdf + '  ' + (row['name'] if row else 'name not measured'))
+        driver_link = pathlib.Path('/sys/bus/pci/devices', bdf, 'driver')
+        print('  binding: ' + (driver_link.resolve().name if driver_link.is_symlink() else 'none'))
+        try:
+            link = parse_link(lspci(bdf))
+            parent = upstream_bdf(bdf)
+            up = parse_link(lspci(parent)) if parent else None
+        except (OSError, RuntimeError) as exc:
+            link, up = None, None
+            print('  link: not measured (' + str(exc) + ')')
+            holes.append(bdf + ' link')
+        cap = capacity_status(row['mib'] if row else None)
+        print('  12GB: ' + cap + (' capacity_mib=' + str(row['mib']) if row else ''))
+        if cap == 'FAIL':
+            fails.append(bdf + ' 12GB')
+        elif cap == 'not measured':
+            holes.append(bdf + ' 12GB')
+        if link:
+            g2 = gen2_status(link['speed'])
+            print('  Gen2: ' + g2 + ' measured=' + str(link['speed']) + 'GT/s cap=' + str(link['cap_speed']) + 'GT/s')
+            print('  width: ' + width_status(link['width']))
+            if up and parent:
+                print('  upstream ' + parent + ': sta=' + str(up['speed']) + 'GT/s ' + str(up['width'])
+                      + ' cap=' + str(up['cap_speed']) + 'GT/s ' + str(up['cap_width']))
+            ends = []
+            if link['speed_flag'] == 'downgraded' or link['width_flag'] == 'downgraded':
+                ends.append('endpoint')
+            if up and (up.get('speed_flag') == 'downgraded' or up.get('width_flag') == 'downgraded'):
+                ends.append('upstream')
+            print('  downgraded: ' + (' '.join(ends) if ends else 'no'))
+            print('  UESta: ' + (' '.join(link['uesta']) if link['uesta'] else ('none' if link['uesta'] == [] else 'not measured')))
+            print('  CESta: ' + (' '.join(link['cesta']) if link['cesta'] else ('none' if link['cesta'] == [] else 'not measured')))
+            if g2 == 'FAIL':
+                fails.append(bdf + ' Gen2')
+            elif g2 == 'not measured':
+                holes.append(bdf + ' Gen2')
+            if link['uesta']:
+                fails.append(bdf + ' UESta')
+            if link['cesta']:
+                fails.append(bdf + ' CESta')
+            if up and link['width'] and up.get('width') and link['width'] != up['width']:
+                fails.append(bdf + ' width mismatch')
+                print('  width mismatch: endpoint ' + link['width'] + ' upstream ' + up['width'])
+        alias = 'not measured'
+        bw = 'not measured'
+        if binary and row and bdf not in busy:
+            previous = row['power']
+            changed = False
+            try:
+                if not args.no_power and os.geteuid() == 0:
+                    try:
+                        set_power(row['index'], 140)
+                        changed = True
+                        print('  power_limit_w: 140 during test, restore ' + str(int(previous)))
+                    except (OSError, RuntimeError) as exc:
+                        print('  power_limit_w: left at ' + str(previous) + ' (' + str(exc) + ')')
+                elif args.no_power:
+                    print('  power_limit_w: left at ' + str(previous))
+                else:
+                    print('  power_limit_w: left at ' + str(previous) + ' (root required to change it)')
+                code, fields, err = run_probe(binary, row['index'], args.full)
+                if 'RESULT' in fields:
+                    alias = fields['RESULT'] + ' tested_mib=' + fields.get('TESTED_MIB', '?') + ' failures=' + fields.get('FAILURES', '?')
+                    if not fields['RESULT'].startswith('PASS') or code not in (0, 5):
+                        fails.append(bdf + ' alias')
+                else:
+                    holes.append(bdf + ' alias')
+                    if err:
+                        print('  alias_error: ' + err.splitlines()[-1])
+                if 'BW_H2D_MIB_S' in fields and fields['BW_H2D_MIB_S'] != 'not_measured':
+                    bw = fields['BW_H2D_MIB_S'] + '/' + fields.get('BW_D2H_MIB_S', '?')
+                    if fields.get('BW_CHECK') == 'FAIL':
+                        fails.append(bdf + ' bandwidth check')
+                else:
+                    holes.append(bdf + ' bandwidth')
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                holes.append(bdf + ' cuda')
+                print('  cuda: not measured (' + str(exc) + ')')
+            finally:
+                if changed:
+                    try:
+                        set_power(row['index'], previous)
+                        print('  power_limit_w: restored ' + str(int(previous)))
+                    except (OSError, RuntimeError) as exc:
+                        fails.append(bdf + ' power restore')
+                        print('  power_limit_w: RESTORE FAILED ' + str(exc))
+        elif bdf in busy:
+            holes.append(bdf + ' cuda')
+            print('  cuda: not measured (compute process ' + busy[bdf][0] + ')')
+        print('  alias: ' + alias)
+        print('  BW H2D/D2H MiB/s: ' + bw)
+    if work:
+        work.cleanup()
+    print('')
+    sites = fan_sites()
+    print('fans: ' + ('control visible at ' + str(len(sites)) + ' pwm, not changed in this report' if sites else 'not measured'))
+    messages = kernel_messages(since)
+    if messages is None:
+        print('errors: not measured')
+        holes.append('kernel log')
+    elif messages:
+        print('errors: ' + str(len(messages)))
+        for line in messages[:8]:
+            print('  ' + line)
+        fails.append('kernel')
+    else:
+        print('errors: none')
+    if fails:
+        print('FAIL: ' + ', '.join(fails))
+        return 1
+    if holes:
+        print('INCOMPLETE: ' + ', '.join(holes))
+        return 2
+    print('PASS')
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print('ERROR: interrupted')
+        sys.exit(2)

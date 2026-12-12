@@ -2,6 +2,8 @@
 
 Project name: **CMP 100-100 UNLOCK**. Author: **6Robert123**.
 
+The install path is [`cmp100-patch`](cmp100-patch): 12 GiB, Gen2, and width on the next boot, for every CMP 100-100 or for chosen PCI addresses. Instructions are on the [main page](../README.md). The notes below describe the 12 GiB initializer that the patch calls.
+
 One `.sh` contains a Python 3.8+ stdlib controller and the exact pinned historical helper ELF. Linux x86_64 and glibc >=2.38 are required (the archived helper was used on Ubuntu 24.04). A [two-CMP hot apply trial](../validation/hardware_20261102/README.md) passed; mixed NVIDIA hosts and cold boot remain hardware-unvalidated.
 
 ## Modes

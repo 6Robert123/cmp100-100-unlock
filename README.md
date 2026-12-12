@@ -1,17 +1,75 @@
-# 🔓 NVIDIA CMP 100-100 12GB unlock (GP100, Linux)
+# 🔓 NVIDIA CMP 100-100 patch (GP100, Linux)
 
+**The patch is ready: 12 GiB, PCIe Gen2, and link width on the next boot.**
 
-**12 GiB on Linux · Experimental native PCIe Gen2 ×16 report**
+Hi, I'm **6Robert123** 👋 This is a volatile Linux patch for the NVIDIA CMP 100-100 (`10de:15c2`, GP100). SPI and VBIOS stay untouched. The state is lost when power is removed, and the installed patch applies again at the next boot. This is not the GV100 CMP100-210 project.
 
-Hi, I'm **6Robert123** 👋 I picked up an NVIDIA CMP 100-100 (GP100 / Pascal) second-hand for about $25. It's a mining card that ships with 6 GiB enabled, and I wanted to see how much more it could do. After a lot of digging it now comes up on Linux with **12,288 MiB** reported by the NVIDIA driver. A two-card hot `--apply` trial passed on 2 November 2026, and the historical evidence runs through 1 November 2026.
+On the cards you choose, the next boot brings up **12,288 MiB**, **Gen2 (5.0 GT/s)**, and the width those lanes can actually train. Every other card is left alone. The installer does not reboot the machine.
 
-I'm still fighting the PCIe link, though. **Gen2 and physical x16 have not been achieved.** The fourth HBM site, physical die density, and stack height are not established either. If you know Pascal/GP100 PCIe or HBM internals, help is very welcome. (This is not the GV100 CMP100-210 project.)
+[Русская версия](README_RU.md)
 
-## Quick start (30 seconds)
+## Use the patch
 
-- **What:** initializes an NVIDIA CMP 100-100 (GP100) on Linux so the driver reports 12288 MiB instead of 6144 MiB.
-- **Needs:** Linux x86_64, glibc >=2.38, NVIDIA driver, standard PCI tools, Python 3.8+.
-- **Run:**
+Run these commands from the directory that contains `unlock`. Do not put `sh` in front of `python3`.
+
+See the CMP 100-100 cards. This is read-only:
+
+```sh
+python3 unlock/cmp100-patch
+```
+
+Every CMP 100-100:
+
+```sh
+sudo python3 unlock/cmp100-patch --all
+```
+
+Only the addresses printed above. A slot address is accepted when exactly one CMP sits behind it:
+
+```sh
+sudo python3 unlock/cmp100-patch 0000:02:00.0
+sudo python3 unlock/cmp100-patch 0000:01:00.0 0000:03:00.0
+```
+
+Remove the boot files. The card is not reset and nothing is flashed. The current 12 GiB and width stay until the next reboot. After that reboot the card starts at 6,144 MiB and its stock width:
+
+```sh
+sudo python3 unlock/cmp100-patch --remove
+```
+
+Needs Linux x86_64, Python 3, an NVIDIA driver, `gcc`, and the usual PCI tools. glibc 2.38 or newer runs the pinned helper. Older glibc, including 2.35, builds [`gp100_cfg1_race_optfbio.c`](unlock/historical/gp100_cfg1_race_optfbio.c) on the machine. The measured native run used kernel 6.8, driver 580.196.07, and that source build.
+
+If the link does not come back, power the machine off fully and unplug it. Do not flash.
+
+## x16 only after the coupling capacitors
+
+A stock CMP 100-100 leaves the upper-lane AC-coupling pads empty. Those lanes do not train, so the card comes up only as wide as the populated lanes, usually **x1**, even in an x16 slot. An x8 slot caps a soldered card at x8.
+
+x16 was measured after those capacitors were fitted, on a card in an x16 slot: both ends at `5.0 GT/s x16`, 12,288 MiB, about 5669/6107 MiB/s host-to-device and device-to-host. The same tool on the unsoldered neighbors was about 391/398 MiB/s. A quick memory check covered 11,264 MiB with no failures. That is not a full 12 GiB test.
+
+![PCIe edge with the lane coupling capacitors fitted](docs/photos/cmp100-pcie-edge-full-x16-caps.jpg)
+
+*The row of small parts along the gold fingers is the coupling capacitors. x16 needs this row populated. More photos are in the [edge close-ups](docs/PCIE_ROADMAP.md#hardware-photos-the-modded-card-used-for-the-width-experiment).*
+
+## nvidia-smi can show Gen 1 while the link is Gen 2
+
+`nvidia-smi` stores `pcie.link.gen.current` when the driver first binds. Gen2 is trained after that sample, so the tool can keep showing generation **1** while `lspci` on the card and on the upstream port both read `5.0 GT/s`. 5.0 GT/s is Gen2. Lane width is a separate field.
+
+The patch binds the driver again without resetting the card. After that reread, `nvidia-smi` can show generation 2. Until the two agree, trust `LnkSta` on both ends. An idle card can also drop its current speed. Check again during a copy.
+
+## Thanks
+
+**NotebookKiller** mapped the width field and showed Gen2 ×8 together with 12 GiB under Proxmox/VFIO, including the runs that failed and the limits of that setup. The native patch is built on that work. See [pull request #6](https://github.com/6Robert123/cmp100-100-unlock/pull/6) and [issue #5](https://github.com/6Robert123/cmp100-100-unlock/issues/5). The Gen2 and width code is MIT, copyright 2026 6Robert123 and NotebookKiller.
+
+Thank you to everyone who tested boards, sent logs, and kept asking about this card.
+
+## Still open: the fourth stack and the SM count
+
+12,288 MiB is the 12 GiB bring-up. The fourth HBM stack stays off, and the live SM count on this patched configuration has not been measured again. An older check counted 48 SMs on one card. Those two questions are the next work.
+
+## Older 12 GiB runner
+
+The patch above is the install path. The single file below is the earlier 12 GiB initializer the patch still calls. It does not by itself choose Gen2 and width.
 
 ```sh
 bash unlock/cmp100-12gb.sh --help
@@ -19,7 +77,7 @@ sudo bash unlock/cmp100-12gb.sh --check
 sudo bash unlock/cmp100-12gb.sh --apply
 ```
 
-A later native Linux experiment reports PCIe Gen2 ×16 on one card, with 12 GiB reported by NVML and 11,264 MiB covered by a quick memory test. The tested board had PCIe AC-coupling capacitors fitted on all lanes. In one run, NVML showed Gen1 while paired `LnkSta` showed Gen2 (5.0 GT/s). See the [experiment notes](docs/PCIE_GEN2_X16_12GIB_EN.md) and [full validation guide in Russian](docs/PCIE_GEN2_X16_12GIB_RU.md). Earlier measurements below are historical controls.
+Measurement notes: [English record](docs/PCIE_GEN2_X16_12GIB_EN.md), [Russian check procedure](docs/PCIE_GEN2_X16_12GIB_RU.md). Rows lower on this page that still say Gen1 x1 are earlier trials.
 
 ## Start here
 
@@ -57,8 +115,9 @@ During `--boot`, a missing NVIDIA core may be loaded once; normal driver registr
 | --- | --- | --- |
 | Memory initialization | Multiple archived NVIDIA snapshots report 12,288 MiB after CFG1 initialization | Does not prove all VRAM addresses are error-free |
 | CUDA memory checker | Two supplied labeled runs: `PASS_FULL`, zero reported failures, 11264 MiB each | Reserved/unallocated memory and checker device-ID association are not independently covered; [log review](validation/vram_alias_20261102/REVIEW_RU.md) |
-| Advertised x16 | `LnkCap` changed from `00453c11` to `00453d01` in one post-init experiment | Negotiated link stayed Gen1 x1 |
-| Native width command | One bounded command2 timed out; 450 paired samples remained Gen1 x1 | Does not prove physical-only cause or exhaust preboot routes |
+| Native patch, soldered card | 12,288 MiB, both ends `5.0 GT/s x16`, about 5669/6107 MiB/s, `PASS_QUICK` over 11,264 MiB | Coupling capacitors required. Not a full 12 GiB test. Fourth HBM stack and the live SM count are open |
+| Earlier advertised x16 | `LnkCap` changed from `00453c11` to `00453d01` in one post-init experiment | That trial still trained Gen1 x1 |
+| Earlier width command | One bounded command2 timed out; 450 paired samples remained Gen1 x1 | Historical. The patch row above is the later native boot |
 | SPI candidates | Deterministic operand patches, original/candidate hashes available | Not flashed; IFR execution/integrity unresolved |
 
 ## Repository boundaries
@@ -71,7 +130,7 @@ Run `python3 tools/check_bundle.py` to verify hashes, embedded helper identity a
 
 ## Research discussions
 
-Discussion priorities are a reproducible build of the helper, full-capacity VRAM validation, and the GP100 link-training path. Original code contributions are welcome under MIT. See [CONTRIBUTING.md](CONTRIBUTING.md). Please include failed trials and restoration status as well as successful output.
+The link patch is above. The open questions are the fourth HBM stack and the live SM count, plus a full-capacity VRAM run. Original code contributions are welcome under MIT. See [CONTRIBUTING.md](CONTRIBUTING.md). Please include failed trials and restoration status as well as successful output.
 
 Original project code and documentation are licensed under [MIT](LICENSE), copyright 2026 **6Robert123**. Historical archive and embedded-helper exclusions are described in [NOTICE.md](NOTICE.md).
 

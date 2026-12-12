@@ -20,7 +20,10 @@ import tempfile
 import time
 
 HELPER_SHA256='a1ca427cb84f3225a5d337ebeaed20cdf1673d6ea7a5ee68a0dacf2bc8d88de6'
+HELPER_C_SHA256='48367df95d14ab2c18921926acf7287f7daeed55294f6915a73fbc9988c339ca'
+PINNED_GLIBC=(2,38)
 TARGET_CFG1='0x02669000'
+TOOL_PACKAGES={'getconf':'libc-bin','fuser':'psmisc','timeout':'coreutils','modprobe':'kmod','setpci':'pciutils','nvidia-smi':'the NVIDIA driver','gcc':'gcc','systemctl':'systemd'}
 SYS=pathlib.Path('/sys/bus/pci/devices')
 NVIDIA=pathlib.Path('/sys/bus/pci/drivers/nvidia')
 BDF=re.compile(r'[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]')
@@ -56,11 +59,50 @@ def parse_csv(text, expected):
     if set(rows)!=set(expected):raise RuntimeError('capacity CSV missing or unexpected device')
     return rows
 
+def missing_tool(name):
+    return 'missing command: '+name+' (install '+TOOL_PACKAGES.get(name,name)+')'
+
+def require_python():
+    if sys.version_info<(3,8):raise RuntimeError('Python 3.8+ required; found %d.%d'%sys.version_info[:2])
+
+def parse_glibc(text):
+    fields=text.split()
+    if len(fields)!=2 or fields[0]!='glibc':raise RuntimeError('cannot read glibc version')
+    nums=fields[1].split('.')
+    if len(nums)<2 or not nums[0].isdigit() or not nums[1].isdigit():raise RuntimeError('cannot read glibc version')
+    return (int(nums[0]),int(nums[1]))
+
+def pinned_helper_supported(version):
+    return version>=PINNED_GLIBC
+
+def foreign_driver_message(bdf,name):
+    if name=='nouveau':return bdf+': nouveau holds this CMP; unload nouveau and use the NVIDIA driver'
+    if name and 'mods' in name.lower():return bdf+': MODS holds this CMP; unload MODS before this initializer'
+    return bdf+': target owned by another driver ('+str(name)+')'
+
+def client_kind(comm,cmd):
+    blob=(comm+' '+cmd).lower()
+    if 'nvidia-persistenced' in blob or comm.startswith('nvidia-persist'):return 'nvidia-persistenced'
+    if re.search(r'(^|[/\s])mods(?:$|[\s.])',blob):return 'MODS'
+    return ''
+
+def shared_bridge_message(bdf,children):
+    others=sorted(set(children)-{bdf})
+    if not others:return ''
+    return bdf+': shared reset bridge with '+','.join(others)+'; no device reset will be attempted'
+
 def helper_bytes(script_bytes):
     m=re.search(br'^__HELPER_B64_BEGIN__\n(.*?)\n__HELPER_B64_END__$',script_bytes,re.M|re.S)
     if not m:raise RuntimeError('helper markers absent')
     data=base64.b64decode(re.sub(br'\s+',b'',m.group(1)),validate=True)
     if hashlib.sha256(data).hexdigest()!=HELPER_SHA256:raise RuntimeError('embedded helper hash mismatch')
+    return data
+
+def helper_c_bytes(script_bytes):
+    m=re.search(br'^__HELPER_C_BEGIN__\n(.*)^__HELPER_C_END__$',script_bytes,re.M|re.S)
+    if not m:raise RuntimeError('helper source markers absent')
+    data=m.group(1)
+    if hashlib.sha256(data).hexdigest()!=HELPER_C_SHA256:raise RuntimeError('embedded helper source hash mismatch')
     return data
 
 class Controller:
@@ -108,7 +150,7 @@ class LinuxBackend:
     def __init__(self,script):
         self.script=pathlib.Path(script).resolve();self.lock=None;self.work=None;self.logdir=None
         self.helper=None;self.states={};self.allowed=set();self.protected={};self.initial={}
-        self.current_watcher=None
+        self.current_watcher=None;self.rebuild_helper=False
     def log(self,s):
         print(s,flush=True)
         if self.logdir:
@@ -151,7 +193,8 @@ class LinuxBackend:
             raise RuntimeError(d.bdf+': PCI bridge parent not established')
         children={q.name for q in parent.iterdir() if BDF.fullmatch(q.name)}
         # Conservative for the bus-reset-only boards observed in this project.
-        if children!={d.bdf}:raise RuntimeError(d.bdf+': shared reset bridge; no device reset will be attempted')
+        shared=shared_bridge_message(d.bdf,children)
+        if shared:raise RuntimeError(shared)
         methods=(p/'reset_method').read_text().split()
         selected=next((m for m in ('flr','af_flr','device','pm','bus') if m in methods),None)
         if not selected:raise RuntimeError(d.bdf+': no supported reset method')
@@ -163,22 +206,43 @@ class LinuxBackend:
         if r.returncode!=0:raise RuntimeError('cannot establish owners of '+str(node))
         if not r.stdout.strip() or not all(x.isdigit() for x in r.stdout.split()):raise RuntimeError('unparseable owner list for '+str(node))
         return {int(x) for x in r.stdout.split()}
+    def proc_names(self,pid):
+        comm='';cmd=''
+        try:comm=pathlib.Path('/proc/%d/comm'%pid).read_text().strip()
+        except OSError:pass
+        try:cmd=pathlib.Path('/proc/%d/cmdline'%pid).read_bytes().replace(b'\0',b' ').decode('utf-8','replace').strip()
+        except OSError:pass
+        return comm,cmd
+    def holder_message(self,bdf,node,pids):
+        kinds=[]
+        for pid in sorted(pids):
+            kind=client_kind(*self.proc_names(pid))
+            if kind and kind not in kinds:kinds.append(kind)
+        if 'nvidia-persistenced' in kinds:
+            return 'nvidia-persistenced holds '+node+'; stop it before a hot run, or use --install and reboot into an idle boot. This script does not stop services.'
+        if 'MODS' in kinds:
+            return 'MODS holds '+node+'; unload MODS before this initializer. This script does not stop it.'
+        if bdf:return bdf+': active client holds '+node
+        return 'shared NVIDIA client cannot be safely attributed ('+node+'); stop the client or use an idle boot window'
     def clients(self,d):
         p=SYS/d.bdf
         for pattern in ('card[0-9]*','renderD[0-9]*'):
             for q in (p/'drm').glob(pattern):
-                if self.fuser_pids('/dev/dri/'+q.name):raise RuntimeError(d.bdf+': active DRM client')
+                node='/dev/dri/'+q.name;pids=self.fuser_pids(node)
+                if pids:raise RuntimeError(self.holder_message(d.bdf,node,pids))
         info=pathlib.Path('/proc/driver/nvidia/gpus')/d.bdf/'information'
         if self.driver(d.bdf)=='nvidia':
             if not info.exists():raise RuntimeError(d.bdf+': cannot map NVIDIA device minor')
             text=info.read_text()
             m=re.search(r'^\s*(?:Device Minor|Minor Number)\s*:\s*(\d+)\s*$',text,re.M)
             if not m:raise RuntimeError(d.bdf+': missing NVIDIA minor mapping')
-            if self.fuser_pids('/dev/nvidia'+m.group(1)):raise RuntimeError(d.bdf+': active GPU client')
+            node='/dev/nvidia'+m.group(1);pids=self.fuser_pids(node)
+            if pids:raise RuntimeError(self.holder_message(d.bdf,node,pids))
         # Shared control/UVM-only ownership is ambiguous. Other cards may be present,
         # but a hot run with ambiguous clients must stop rather than detach a live GPU.
         for node in ('/dev/nvidiactl','/dev/nvidia-uvm','/dev/nvidia-uvm-tools'):
-            if self.fuser_pids(node):raise RuntimeError('shared NVIDIA client cannot be safely attributed; stop the client or use an idle boot window')
+            pids=self.fuser_pids(node)
+            if pids:raise RuntimeError(self.holder_message(None,node,pids))
     def identity(self,d):
         p=SYS/d.bdf
         if ((p/'vendor').read_text().strip().lower(),(p/'device').read_text().strip().lower())!=('0x10de','0x15c2'):
@@ -187,10 +251,17 @@ class LinuxBackend:
     def preflight(self,targets,cold,apply):
         if platform.system()!='Linux' or platform.machine()!='x86_64':raise RuntimeError('x86_64 Linux required')
         if os.geteuid()!=0:raise RuntimeError('root required for complete ownership/reset checks')
+        require_python()
         for name in ['getconf','fuser','timeout','modprobe','setpci','nvidia-smi']:
-            if not shutil.which(name):raise RuntimeError('missing command: '+name)
-        libc=self.cmd(['getconf','GNU_LIBC_VERSION']).split()
-        if len(libc)!=2 or libc[0]!='glibc' or tuple(map(int,libc[1].split('.')[:2]))<(2,38):raise RuntimeError('embedded helper requires glibc >=2.38')
+            if not shutil.which(name):raise RuntimeError(missing_tool(name))
+        version=parse_glibc(self.cmd(['getconf','GNU_LIBC_VERSION']))
+        self.rebuild_helper=not pinned_helper_supported(version)
+        blob=self.script.read_bytes();helper_bytes(blob)
+        if self.rebuild_helper:
+            if not shutil.which('gcc'):raise RuntimeError(missing_tool('gcc')+'; pinned helper needs glibc >=2.38, local source build needs gcc')
+            helper_c_bytes(blob)
+            self.log('HELPER_SOURCE_BUILD glibc=%d.%d source=%s'%(version[0],version[1],HELPER_C_SHA256))
+        else:self.log('HELPER_PINNED glibc=%d.%d sha256=%s'%(version[0],version[1],HELPER_SHA256))
         if apply and not cold and not pathlib.Path('/sys/module/nvidia').exists():raise RuntimeError('NVIDIA core absent; use --boot during an idle boot window')
         self.initial={d.bdf:d.driver for d in self.inventory()}
         self.allowed={d.bdf for d in targets}
@@ -198,9 +269,9 @@ class LinuxBackend:
             self.identity(d);self.topology(d)
             override=null_override((SYS/d.bdf/'driver_override').read_text())
             if override:raise RuntimeError(d.bdf+': custom driver override; refusing to replace it')
-            if self.driver(d.bdf) not in (None,'nvidia'):raise RuntimeError(d.bdf+': target owned by another driver')
+            driver=self.driver(d.bdf)
+            if driver not in (None,'nvidia'):raise RuntimeError(foreign_driver_message(d.bdf,driver))
             self.clients(d)
-        helper_bytes(self.script.read_bytes()) # hash check without extracting/executing
         self.log('READ_ONLY_PREFLIGHT_OK selected='+','.join(d.bdf for d in targets))
     def acquire_lock(self):
         self.lock=open('/run/cmp100-12gb.lock','a')
@@ -211,7 +282,15 @@ class LinuxBackend:
         self.logdir=pathlib.Path(tempfile.mkdtemp(prefix='cmp100-12gb-',dir='/var/log'));self.logdir.chmod(0o700)
         self.log('LOGDIR='+str(self.logdir))
         self.work=self.executable_workdir()
-        self.helper=self.work/'gp100_cfg1_race';self.helper.write_bytes(helper_bytes(self.script.read_bytes()));self.helper.chmod(0o700)
+        self.helper=self.work/'gp100_cfg1_race'
+        blob=self.script.read_bytes()
+        if self.rebuild_helper:
+            src=self.work/'gp100_cfg1_race_optfbio.c';src.write_bytes(helper_c_bytes(blob))
+            self.cmd(['gcc','-O2','-Wall','-o',str(self.helper),str(src)],timeout=120)
+            self.log('HELPER_REBUILT_FROM_SOURCE sha256='+HELPER_C_SHA256)
+        else:
+            self.helper.write_bytes(helper_bytes(blob))
+        self.helper.chmod(0o700)
     def executable_workdir(self,parents=('/run','/var/tmp','/tmp')):
         # /run is often noexec. Test kernel execution in a private directory
         # before any driver load, detach or reset; never remount a filesystem.
@@ -245,7 +324,7 @@ class LinuxBackend:
         self.identity(d);self.topology(d);self.clients(d);self.protected_unchanged()
         p=SYS/d.bdf
         ov=(p/'driver_override').read_text();methods=(p/'reset_method').read_text();driver=self.driver(d.bdf)
-        if null_override(ov) or driver not in (None,'nvidia'):raise RuntimeError(d.bdf+': ownership changed before prepare')
+        if null_override(ov) or driver not in (None,'nvidia'):raise RuntimeError(foreign_driver_message(d.bdf,driver) if driver not in (None,'nvidia') else d.bdf+': ownership changed before prepare')
         self.states[d.bdf]={'override':ov,'methods':methods,'driver':driver,'reset_started':False,'override_written':False,'methods_written':False,'detached':False}
         st=self.states[d.bdf]
         # Hold prevents unsolicited matching/probing while the target is prepared.
@@ -366,14 +445,19 @@ def install_plan(script):
 
 def install_boot(script,remove=False):
     if platform.system()!='Linux' or platform.machine()!='x86_64' or os.geteuid()!=0:raise RuntimeError('boot installation requires root on x86_64 Linux')
-    dependencies=['systemctl'] if remove else ['systemctl','getconf','fuser','timeout','modprobe','setpci','nvidia-smi']
-    for dependency in dependencies:
-        if not shutil.which(dependency):raise RuntimeError('missing installation prerequisite: '+dependency)
+    require_python()
+    rebuild=False
     if not remove:
         libc=subprocess.run(['getconf','GNU_LIBC_VERSION'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=5)
-        fields=libc.stdout.split()
-        if libc.returncode or len(fields)!=2 or fields[0]!='glibc' or tuple(map(int,fields[1].split('.')[:2]))<(2,38):
-            raise RuntimeError('embedded helper requires glibc >=2.38; boot entry not installed')
+        if libc.returncode:raise RuntimeError('cannot read glibc version; boot entry not installed')
+        rebuild=not pinned_helper_supported(parse_glibc(libc.stdout))
+    dependencies=['systemctl'] if remove else ['systemctl','getconf','fuser','timeout','modprobe','setpci','nvidia-smi']
+    if rebuild:dependencies.append('gcc')
+    for dependency in dependencies:
+        if not shutil.which(dependency):raise RuntimeError(missing_tool(dependency))
+    if not remove:
+        blob=pathlib.Path(script).read_bytes();helper_bytes(blob)
+        if rebuild:helper_c_bytes(blob)
     def ctl(*args,check=True):
         r=subprocess.run(['systemctl',*args],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=15)
         if check and r.returncode:raise RuntimeError('systemctl failed: '+' '.join(args))
@@ -423,28 +507,59 @@ def install_boot(script,remove=False):
     print('BOOT_ENTRY_INSTALLED_FOR_NEXT_BOOT; not started; no package/driver/blacklist change or reboot performed')
 
 def parse(argv):
-    parser=argparse.ArgumentParser(description='CMP100-100 UNLOCK by 6Robert123; hot --apply tested on two CMPs; mixed-adapter hosts and cold boot are not hardware tested.')
+    parser=argparse.ArgumentParser(prog='cmp100-12gb.sh',description='CMP100-100 UNLOCK by 6Robert123; hot --apply tested on two CMPs; mixed-adapter hosts and cold boot are not hardware tested.')
     group=parser.add_mutually_exclusive_group()
     group.add_argument('--check',action='store_true',help='read-only preflight (default); no nvidia-smi')
     group.add_argument('--apply',action='store_true',help='process selected CMPs with NVIDIA core already loaded')
     group.add_argument('--boot',action='store_true',help='boot window; load NVIDIA once if absent, then process CMPs')
-    group.add_argument('--install-boot',action='store_true',help='install and enable next-boot entry; never start it now')
-    group.add_argument('--uninstall-boot',action='store_true',help='remove this managed boot entry; never stop/reset GPUs')
+    group.add_argument('--install',action='store_true',help='install and enable the next-boot entry; does not start it, install packages, or reboot')
+    group.add_argument('--uninstall',action='store_true',help='remove this managed boot entry; does not stop or reset GPUs')
+    group.add_argument('--install-boot',action='store_true',help='same as --install')
+    group.add_argument('--uninstall-boot',action='store_true',help='same as --uninstall')
     parser.add_argument('bdfs',nargs='*',help='optional domain-qualified CMP BDFs; default all 10de:15c2')
     return parser.parse_args(argv)
 
 def main(argv=None,backend_factory=LinuxBackend,script=None):
     args=parse(sys.argv[2:] if argv is None else argv)
     script=script or sys.argv[1]
-    if args.install_boot or args.uninstall_boot:
+    require_python()
+    if args.install or args.uninstall or args.install_boot or args.uninstall_boot:
         if args.bdfs:raise RuntimeError('boot installation does not accept BDF subsets')
-        install_boot(script,remove=args.uninstall_boot);return 0
+        install_boot(script,remove=args.uninstall or args.uninstall_boot);return 0
     if platform.system()!='Linux' and backend_factory is LinuxBackend:raise RuntimeError('x86_64 Linux required; no device actions performed')
     backend=backend_factory(script)
     inventory=backend.inventory();found={d.bdf:d for d in inventory if d.target}
     for b in args.bdfs:
         if not BDF.fullmatch(b.lower()):raise RuntimeError('invalid BDF')
     names=[b.lower() for b in args.bdfs] if args.bdfs else sorted(found)
+    if args.boot:
+        mode_path=pathlib.Path('/etc/cmp100-width.mode')
+        try:mode=mode_path.read_text().strip().lower() if mode_path.is_file() else 'off'
+        except OSError:mode='off'
+        if mode not in ('','off','0','false','no'):
+            parts=mode.split()
+            if parts==['all'] or (parts and parts[0]=='16' and (len(parts)==1 or parts[1:]==['all'])):
+                allow=set(names)
+            elif parts and parts[0]=='16' and 'all' not in parts[1:]:
+                allow=set()
+                for item in parts[1:]:
+                    b=item.strip().lower()
+                    if b.startswith('00000000:'):b='0000:'+b[9:]
+                    if BDF.fullmatch(b):allow.add(b)
+            else:
+                allow=set()
+            skipped=[b for b in names if b not in allow]
+            names=[b for b in names if b in allow]
+            if skipped:print('BOOT_SKIP_UNSELECTED '+','.join(skipped))
+        kept_path=pathlib.Path('/run/cmp100-width.kept')
+        if kept_path.exists():
+            skip=set()
+            for line in kept_path.read_text().splitlines():
+                b=line.strip().lower()
+                if BDF.fullmatch(b):skip.add(b)
+            held=[b for b in names if b in skip]
+            names=[b for b in names if b not in skip]
+            if held:print('BOOT_SKIP_KEPT '+','.join(held))
     if not names:
         if args.boot:print('SKIP: no CMP100-100 devices');return 0
         raise RuntimeError('no CMP100-100 device')
@@ -759,3 +874,190 @@ AABAMAAAAAAAAFgFAAAAAAAAHQAAABQAAAAIAAAAAAAAABgAAAAAAAAACQAAAAMAAAAAAAAAAAAA
 AAAAAAAAAAAAmDUAAAAAAACrAwAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAABEAAAADAAAA
 AAAAAAAAAAAAAAAAAAAAAEM5AAAAAAAAGgEAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAA=
 __HELPER_B64_END__
+
+__HELPER_C_BEGIN__
+/* GP100 CFG1 race — OPT_FBIO-aware.
+ * Old helper hardcoded FBPA 4..15 (matches OPT_FBIO=0x0f).
+ * New CMP has OPT_FBIO=0xf000 → active FBPA 0..11. Writing only 4..15
+ * leaves 0..3 at stock and breaks a coherent 12GB profile.
+ *
+ * usage: gp100_cfg1_race_optfbio 0000:01:00.0 0x02669000
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#define BAR0_LEN 0x1000000u
+#define CFG1_ADDR 0x9a0204u
+#define CSTATUS_ADDR 0x9a020cu
+#define LMR_ADDR 0x100ce0u
+#define DEVINIT_ADDR 0x2240cu
+#define OPT_FBIO_ADDR 0x21c14u
+#define STOCK_CFG1 0x02559000u
+#define FBPA_BASE(i) (0x900000u + (uint32_t)(i) * 0x4000u)
+
+static uint64_t ns_now(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void plant_active(volatile uint32_t *bar, uint32_t opt, uint32_t target,
+			 int only_stock, unsigned *rewrites)
+{
+	for (unsigned i = 0; i < 16; i++) {
+		if ((opt >> i) & 1u)
+			continue; /* floorswept */
+		volatile uint32_t *cfg = &bar[(FBPA_BASE(i) + 0x204u) / 4];
+		uint32_t cur = *cfg;
+		if (only_stock && cur != STOCK_CFG1)
+			continue;
+		if (cur != target) {
+			*cfg = target;
+			if (rewrites)
+				(*rewrites)++;
+		}
+	}
+	__sync_synchronize();
+}
+
+int main(int argc, char **argv)
+{
+	char path[256], *end;
+	unsigned long parsed;
+	uint32_t target, opt;
+	int fd;
+	struct stat st;
+	volatile uint32_t *bar;
+	uint64_t start, hit, deadline;
+#ifdef __linux__
+	cpu_set_t cpus;
+#endif
+
+	if (argc != 3) {
+		fprintf(stderr, "usage: %s 0000:01:00.0 TARGET_CFG1_HEX\n", argv[0]);
+		return 2;
+	}
+	errno = 0;
+	parsed = strtoul(argv[2], &end, 0);
+	if (errno || *end || parsed > UINT32_MAX) {
+		fprintf(stderr, "invalid target: %s\n", argv[2]);
+		return 2;
+	}
+	target = (uint32_t)parsed;
+	snprintf(path, sizeof path, "/sys/bus/pci/devices/%s/resource0", argv[1]);
+	fd = open(path, O_RDWR | O_SYNC | O_CLOEXEC);
+	if (fd < 0) {
+		fprintf(stderr, "open: %s\n", strerror(errno));
+		return 2;
+	}
+	if (fstat(fd, &st) || st.st_size < BAR0_LEN) {
+		fprintf(stderr, "BAR0 unavailable\n");
+		close(fd);
+		return 2;
+	}
+	bar = mmap(NULL, BAR0_LEN, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (bar == MAP_FAILED) {
+		fprintf(stderr, "mmap: %s\n", strerror(errno));
+		close(fd);
+		return 2;
+	}
+
+#ifdef __linux__
+	CPU_ZERO(&cpus);
+	CPU_SET(0, &cpus);
+	(void)sched_setaffinity(0, sizeof(cpus), &cpus);
+#endif
+	(void)mlockall(MCL_CURRENT | MCL_FUTURE);
+
+	opt = bar[OPT_FBIO_ADDR / 4];
+	printf("ARMED trigger=0x%08x target=0x%08x OPT_FBIO=0x%08x active=",
+	       STOCK_CFG1, target, opt);
+	for (unsigned i = 0; i < 16; i++)
+		if (!((opt >> i) & 1u))
+			printf("%u%s", i, i == 15 ? "" : ",");
+	printf("\n");
+	fflush(stdout);
+
+	start = ns_now();
+	deadline = start + 15000000000ull;
+	while (ns_now() < deadline) {
+		uint32_t v = bar[CFG1_ADDR / 4];
+		if (v == STOCK_CFG1) {
+			uint32_t last_cfg, last_cs, last_lmr, last_di;
+			uint64_t observe_until;
+			unsigned rewrites = 0;
+			hit = ns_now();
+			/* Re-read OPT_FBIO at hit in case it was not stable at arm. */
+			opt = bar[OPT_FBIO_ADDR / 4];
+			plant_active(bar, opt, target, 0, NULL);
+			/* Until LMR commits, keep replacing stock on active FBPAs. */
+			while (bar[LMR_ADDR / 4] == 0 && ns_now() - hit < 50000000ull) {
+				plant_active(bar, opt, target, 1, &rewrites);
+			}
+			printf("HIT_NS=%" PRIu64 " DELTA_US=%" PRIu64
+			       " READBACK=0x%08x CSTATUS=0x%08x LMR=0x%08x "
+			       "DEVINIT=0x%08x REWRITES=%u OPT_FBIO=0x%08x\n",
+			       hit, (hit - start) / 1000, bar[CFG1_ADDR / 4],
+			       bar[CSTATUS_ADDR / 4], bar[LMR_ADDR / 4],
+			       bar[DEVINIT_ADDR / 4], rewrites, opt);
+			fflush(stdout);
+			last_cfg = bar[CFG1_ADDR / 4];
+			last_cs = bar[CSTATUS_ADDR / 4];
+			last_lmr = bar[LMR_ADDR / 4];
+			last_di = bar[DEVINIT_ADDR / 4];
+			observe_until = hit + 2000000000ull;
+			while (ns_now() < observe_until) {
+				uint32_t cfg = bar[CFG1_ADDR / 4];
+				uint32_t cs = bar[CSTATUS_ADDR / 4];
+				uint32_t lmr = bar[LMR_ADDR / 4];
+				uint32_t di = bar[DEVINIT_ADDR / 4];
+				if (cfg != last_cfg || cs != last_cs || lmr != last_lmr ||
+				    di != last_di) {
+					printf("OBSERVE_US=%" PRIu64
+					       " CFG1=0x%08x CSTATUS=0x%08x "
+					       "LMR=0x%08x DEVINIT=0x%08x\n",
+					       (ns_now() - hit) / 1000, cfg, cs, lmr, di);
+					fflush(stdout);
+					last_cfg = cfg;
+					last_cs = cs;
+					last_lmr = lmr;
+					last_di = di;
+				}
+			}
+			printf("FINAL CFG1=0x%08x CSTATUS=0x%08x LMR=0x%08x "
+			       "DEVINIT=0x%08x\n",
+			       bar[CFG1_ADDR / 4], bar[CSTATUS_ADDR / 4],
+			       bar[LMR_ADDR / 4], bar[DEVINIT_ADDR / 4]);
+			for (unsigned i = 0; i < 16; i++) {
+				if ((opt >> i) & 1u)
+					continue;
+				printf("FINAL_FBPA%02u CFG1=0x%08x CSTATUS=0x%08x\n", i,
+				       bar[(FBPA_BASE(i) + 0x204u) / 4],
+				       bar[(FBPA_BASE(i) + 0x20cu) / 4]);
+			}
+			munmap((void *)bar, BAR0_LEN);
+			close(fd);
+			return 0;
+		}
+	}
+	printf("TIMEOUT CFG1=0x%08x LMR=0x%08x DEVINIT=0x%08x OPT_FBIO=0x%08x\n",
+	       bar[CFG1_ADDR / 4], bar[LMR_ADDR / 4], bar[DEVINIT_ADDR / 4], opt);
+	munmap((void *)bar, BAR0_LEN);
+	close(fd);
+	return 3;
+}
+__HELPER_C_END__

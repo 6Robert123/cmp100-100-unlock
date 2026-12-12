@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 6Robert123
+# Copyright (c) 2026 NotebookKiller
+# SPDX-License-Identifier: MIT
+"""CMP 100-100 patch. Three actions, no card nicknames.
+
+No arguments: read-only list of CMP 100-100 cards by PCI address.
+--all: arm the patch for every such card on the next boot.
+Addresses: arm it only for those cards.
+--remove: delete the installed boot files.
+
+Nothing here resets a GPU, flashes SPI, or reboots.
+"""
+import os
+import pathlib
+import platform
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def run(args):
+    return subprocess.run(args).returncode
+
+
+def diagnose():
+    code = run([sys.executable, str(HERE / 'cmp100-id')])
+    me = pathlib.Path(sys.argv[0])
+    print('Дальше, из папки с unlock:')
+    print('  все карты:    sudo python3 %s --all' % me)
+    print('  выбранные:    sudo python3 %s АДРЕС' % me)
+    print('  убрать патч:  sudo python3 %s --remove' % me)
+    print('Адрес бери из списка выше. Патч включится после перезагрузки.')
+    return code
+
+
+def remove():
+    return run([sys.executable, str(HERE / 'cmp100-remove')])
+
+
+def need_root():
+    if platform.system() != 'Linux' or os.geteuid() != 0:
+        print('Нужен root на Linux: sudo python3 %s ...' % pathlib.Path(sys.argv[0]))
+        print('Ничего не записано.')
+        return True
+    return False
+
+
+def load_gen2():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader('cmp100_width', str(HERE / 'cmp100-width'))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    width = importlib.util.module_from_spec(spec)
+    loader.exec_module(width)
+    return width.gen2
+
+
+def card_from_address(bdf, present, upstream_of):
+    """A pasted slot address means the one CMP sitting behind that slot."""
+    if bdf in present:
+        return bdf, False
+    behind = [card for card in present if upstream_of(card) == bdf]
+    if len(behind) == 1:
+        return behind[0], True
+    return None, False
+
+
+def install(mode):
+    if need_root():
+        return 2
+    code = run(['bash', str(HERE / 'cmp100-12gb.sh'), '--install'])
+    if code != 0:
+        return code
+    code = run([sys.executable, str(HERE / 'cmp100-boot'), '--install', '--width-mode', mode])
+    if code != 0:
+        return code
+    print('Патч записан: ' + mode)
+    print('Карты сейчас не переключались. Патч включится после перезагрузки.')
+    print('12 ГиБ, Gen2 и ширина будут только на выбранных CMP 100-100. Остальные карты не трогаются.')
+    return 0
+
+
+def main(argv):
+    if '--remove' in argv:
+        if len(argv) != 1:
+            print('Снятие отдельно: sudo python3 %s --remove' % pathlib.Path(sys.argv[0]))
+            return 2
+        return remove()
+    if not argv:
+        return diagnose()
+    if '--all' in argv:
+        if len(argv) != 1:
+            print('Либо --all, либо адреса. Вместе нельзя.')
+            return 2
+        present = load_gen2().cmp_bdfs()
+        if not present:
+            print('CMP 100-100 (10de:15c2) не найдены. Ничего не записано.')
+            return 2
+        return install('16 all')
+    gen2 = load_gen2()
+    present = gen2.cmp_bdfs()
+    chosen = []
+    for item in argv:
+        bdf = gen2.normalize_bdf(item)
+        if not gen2.BDF.fullmatch(bdf):
+            print('Неверный адрес: ' + item)
+            return 2
+        card, from_slot = card_from_address(bdf, present, gen2.upstream_bdf)
+        if card is None:
+            print(bdf + ' не CMP 100-100. Ничего не записано.')
+            print('В команду пиши адрес из строки NVIDIA CMP 100-100, не адрес слота.')
+            return 2
+        if from_slot:
+            print(bdf + ' — это слот. Карта за ним: ' + card)
+        if card in chosen:
+            continue
+        chosen.append(card)
+    return install('16 ' + ' '.join(chosen))
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

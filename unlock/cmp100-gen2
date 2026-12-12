@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 6Robert123
+# Copyright (c) 2026 NotebookKiller
+# SPDX-License-Identifier: MIT
+"""Apply the post-init Gen2 sequence to one 10de:15c2, then retrain its upstream port.
+
+Default is a read-only snapshot. --apply writes BAR0 only when the post-init
+snapshot matches, then sets the upstream Target Link Speed to 2 and issues two
+Retrain Link pulses. It never sets Link Disable, never changes 0x8c040[31:27],
+and does not touch any other PCI device. During retrains it polls only the
+upstream port.
+"""
+import argparse
+import datetime
+import os
+import pathlib
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+BDF = re.compile(r'[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]')
+LOW27 = 0x07FFFFFF
+SPEED_MASK = 0x000C0000
+SPEED_GEN2 = 0x00040000
+HIGH_KEEP = 0x88000000
+
+
+def normalize_bdf(value):
+    text = value.strip().lower()
+    if text.startswith('00000000:'):
+        text = '0000:' + text[9:]
+    return text
+
+
+def snapshot_ok(reg2241c, reg8841c, reg8c040, reg8c1c0):
+    return (reg2241c == 0 and reg8841c == 0xC0B46500 and
+            (reg8c040 & LOW27) == 0x00089000 and ((reg8c1c0 >> 16) & 0xF) == 1)
+
+
+def speed_word(reg8c040):
+    updated = (reg8c040 & ~SPEED_MASK) | SPEED_GEN2
+    if (updated & HIGH_KEEP) == 0:
+        raise ValueError('refusing 0x8c040 0x%08x' % updated)
+    return updated
+
+
+def retrain_word(link_control):
+    """Set Retrain Link. Keep Link Disable clear."""
+    return (link_control & ~0x0010) | 0x0020
+
+
+def target_word(link_control2, speed=2):
+    return (link_control2 & ~0x000F) | (speed & 0x000F)
+
+
+WIDTH_FIELD = 0xF8000000
+WIDTH_LADDER = (2, 4, 8, 16)
+
+
+def accept_device(vendor, device):
+    return str(vendor).strip().lower() == '0x10de' and str(device).strip().lower() == '0x15c2'
+
+
+def leave_link_alone(speed, width):
+    """True when the link is already 5 GT/s at the width it holds now."""
+    return str(speed).startswith('5.0 GT/s') and str(width).strip() not in ('', '0')
+
+
+def classify_gen2(vendor, device, speed, width):
+    if not accept_device(vendor, device):
+        return 'refuse'
+    if leave_link_alone(speed, width):
+        return 'noop'
+    return 'apply'
+
+
+def width_mode(value):
+    if value is None:
+        return 'off'
+    text = str(value).strip().lower()
+    if text in ('', 'off', '0', 'false', 'no'):
+        return 'off'
+    return text
+
+
+def boot_width_action(value):
+    return 'off' if width_mode(value) == 'off' else 'run'
+
+
+def patch_selection(text, present):
+    """Cards a boot hook may touch.
+
+    None means the mode file is off and the caller keeps its own default.
+    A list is the CMP addresses from the mode file. '16 all' is every card
+    in present. A named address that is not a CMP in present is left out.
+    """
+    if boot_width_action(text) == 'off':
+        return None
+    parts = [item.lower() for item in str(text).split()]
+    if parts == ['all'] or (parts[:1] == ['16'] and (len(parts) == 1 or parts[1:] == ['all'])):
+        return list(present)
+    if not parts or parts[0] != '16' or 'all' in parts[1:]:
+        return []
+    chosen = []
+    for item in parts[1:]:
+        bdf = normalize_bdf(item)
+        if BDF.fullmatch(bdf) and bdf in present and bdf not in chosen:
+            chosen.append(bdf)
+    return chosen
+
+
+def width_word(reg8c040, code):
+    code = int(code)
+    if code <= 0 or code > 0x1F:
+        raise ValueError('refusing width code %s' % code)
+    updated = (int(reg8c040) & ~WIDTH_FIELD) | ((code & 0x1F) << 27)
+    if (updated & HIGH_KEEP) == 0 or ((updated >> 27) & 0x1F) == 0:
+        raise ValueError('refusing 0x8c040 0x%08x clears bit 31 and bit 27' % updated)
+    return updated
+
+
+def ladder_decision(reg8c040, code):
+    try:
+        return ('write', width_word(reg8c040, code))
+    except ValueError as exc:
+        return ('refuse', str(exc))
+
+
+def link_disable_word(link_control):
+    """Width cycle only. Set Link Disable and keep Retrain clear."""
+    return (int(link_control) | 0x0010) & ~0x0020
+
+
+def link_detect_word(link_control):
+    """Release Link Disable. Do not pulse Retrain."""
+    return int(link_control) & ~0x0010 & ~0x0020
+
+
+def port_cycle_allowed(hotplug_capable, pciehp_loaded, child_count):
+    if hotplug_capable and pciehp_loaded:
+        return False
+    if int(child_count) != 1:
+        return False
+    return True
+
+
+def width_preinit_ok(reg2241c, reg8c040, cap_speed):
+    return int(reg2241c) == 0x81 and int(reg8c040) == 0x08009000 and int(cap_speed) == 1
+
+
+def width_advertised(before_width, after_width):
+    return int(after_width) > int(before_width) and int(after_width) > 1
+
+
+def read_text(path):
+    try:
+        return pathlib.Path(path).read_text().strip()
+    except OSError:
+        return ''
+
+
+def cmp_bdfs():
+    found = []
+    root = pathlib.Path('/sys/bus/pci/devices')
+    if not root.is_dir():
+        return found
+    for node in sorted(root.iterdir()):
+        if BDF.fullmatch(node.name) and read_text(node / 'vendor') == '0x10de' and read_text(node / 'device') == '0x15c2':
+            found.append(node.name)
+    return found
+
+
+def upstream_bdf(bdf):
+    parent = pathlib.Path('/sys/bus/pci/devices', bdf).resolve().parent.name
+    return parent if BDF.fullmatch(parent) else None
+
+
+def setpci(bdf, spec):
+    run = subprocess.run(['setpci', '-s', bdf, spec], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=5)
+    if run.returncode != 0:
+        raise RuntimeError(run.stderr.strip() or 'setpci failed for ' + bdf)
+    return run.stdout.strip()
+
+
+def link_bits(port):
+    word = int(setpci(port, 'CAP_EXP+12.w'), 16)
+    return {'speed': word & 0xF, 'width': (word >> 4) & 0x3F, 'training': (word >> 11) & 1, 'raw': word}
+
+
+def compile_bar(work):
+    binary = pathlib.Path(work) / 'cmp100_gen2_bar'
+    src = ROOT / 'validation' / 'cmp100_gen2_bar.c'
+    run = subprocess.run(
+        ['cc', '-O2', '-Wall', '-Wextra', '-o', str(binary), str(src)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60,
+    )
+    if run.returncode != 0:
+        raise RuntimeError(run.stderr.strip() or 'compile failed')
+    return binary
+
+
+def run_bar(binary, bdf, command):
+    run = subprocess.run([str(binary), bdf, command], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
+    print(run.stdout, end='')
+    if run.stderr.strip():
+        print(run.stderr.strip(), file=sys.stderr)
+    return run.returncode, run.stdout
+
+
+def sysfs_link(bdf):
+    base = pathlib.Path('/sys/bus/pci/devices', bdf)
+    return read_text(base / 'current_link_speed'), read_text(base / 'current_link_width')
+
+
+def link_returned(status):
+    """A trained link has a speed, a nonzero width, and the training bit clear."""
+    if not status:
+        return False
+    return status.get('training') == 0 and status.get('speed') not in (0, None) and status.get('width') not in (0, None)
+
+
+def wait_port(port, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    last = None
+    while time.monotonic() < deadline:
+        last = link_bits(port)
+        if link_returned(last):
+            return last
+        time.sleep(0.05)
+    return last
+
+
+def retrain_upstream(port):
+    control2 = int(setpci(port, 'CAP_EXP+30.w'), 16)
+    updated2 = target_word(control2, 2)
+    print('upstream %s LinkCtl2 0x%04x -> 0x%04x' % (port, control2, updated2))
+    setpci(port, 'CAP_EXP+30.w=%04x' % updated2)
+    readback = int(setpci(port, 'CAP_EXP+30.w'), 16)
+    print('upstream LinkCtl2 readback 0x%04x' % readback)
+    for number in (1, 2):
+        before = link_bits(port)
+        if before['speed'] == 0:
+            print('STOP retrain %d: upstream speed is 0' % number)
+            return False
+        control = int(setpci(port, 'CAP_EXP+10.w'), 16)
+        pulsed = retrain_word(control)
+        if pulsed & 0x0010:
+            print('STOP retrain: Link Disable would be set')
+            return False
+        print('retrain %d upstream LinkCtl 0x%04x -> 0x%04x' % (number, control, pulsed))
+        setpci(port, 'CAP_EXP+10.w=%04x' % pulsed)
+        after = wait_port(port)
+        print('retrain %d port speed=%s width=%s training=%s raw=0x%04x' % (
+            number, after['speed'] if after else '?', after['width'] if after else '?',
+            after['training'] if after else '?', after['raw'] if after else 0))
+        if not link_returned(after):
+            print('STOP after retrain %d: upstream link did not return. Power the machine off fully (S5). Do not flash.' % number)
+            return False
+    return True
+
+
+def device_ids(bdf):
+    base = pathlib.Path('/sys/bus/pci/devices', bdf)
+    return read_text(base / 'vendor'), read_text(base / 'device')
+
+
+def retrain_allowed(bar_code):
+    """A nonzero BAR exit stops the apply. Do not retrain a half-written recipe."""
+    return bar_code == 0
+
+
+def one_card(binary, bdf, command):
+    speed, width = sysfs_link(bdf)
+    port = upstream_bdf(bdf)
+    vendor, device = device_ids(bdf)
+    kind = classify_gen2(vendor, device, speed, width)
+    print('')
+    print(bdf + ' upstream=' + str(port) + ' speed=' + speed + ' width=' + width)
+    if port:
+        print('upstream LinkCtl=%s LinkCtl2=%s' % (setpci(port, 'CAP_EXP+10.w'), setpci(port, 'CAP_EXP+30.w')))
+    if kind == 'refuse':
+        print('ERROR: ' + bdf + ' is not a CMP 10de:15c2')
+        return 2
+    if command in ('apply', 'resume') and kind == 'noop':
+        print('ALREADY_GEN2 speed=%s width=%s; no write' % (speed, width))
+        return 0
+    code, _ = run_bar(binary, bdf, command if command in ('apply', 'resume') else 'snapshot')
+    if command not in ('apply', 'resume'):
+        return code
+    if not retrain_allowed(code):
+        print('APPLY_STOPPED code=%d; no retrain' % code)
+        return code
+    if not port:
+        print('ERROR: no upstream port; no retrain')
+        return 2
+    if not retrain_upstream(port):
+        return 6
+    end_speed, end_width = sysfs_link(bdf)
+    port_speed, port_width = sysfs_link(port)
+    print('AFTER endpoint ' + end_speed + ' ' + end_width)
+    print('AFTER upstream ' + port_speed + ' ' + port_width)
+    if end_speed.startswith('5.0 GT/s') and port_speed.startswith('5.0 GT/s') and end_width == width:
+        print('GEN2_PASS')
+        return 0
+    print('GEN2_FAIL')
+    return 1
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='cmp100-gen2', description='Snapshot or apply Gen2 on one CMP 100-100.')
+    parser.add_argument('--apply', action='store_true', help='write the recipe and retrain the upstream port')
+    parser.add_argument('--resume', action='store_true', help='finish 0x88610 and 0x880a8 after a stopped apply, then retrain')
+    parser.add_argument('--scan', action='store_true', help='read-only snapshot of every 10de:15c2')
+    parser.add_argument('--boot', action='store_true', help='apply Gen2 to the mode-file cards, or every CMP when that file is off')
+    parser.add_argument('bdf', nargs='?', help='one CMP BDF, required unless --scan or --boot')
+    args = parser.parse_args(argv)
+    if platform.system() != 'Linux':
+        print('ERROR: Linux required')
+        return 2
+    if os.geteuid() != 0:
+        print('ERROR: root required')
+        return 2
+    for name in ('setpci', 'cc'):
+        if not shutil.which(name):
+            print('ERROR: missing command: ' + name)
+            return 2
+    if args.boot and (args.scan or args.resume or args.apply):
+        print('ERROR: --boot stands alone')
+        return 2
+    if args.scan and (args.apply or args.resume):
+        print('ERROR: --scan does not write')
+        return 2
+    if args.apply and args.resume:
+        print('ERROR: pass only one of --apply and --resume')
+        return 2
+    if args.boot or args.scan:
+        targets = cmp_bdfs()
+        if args.boot:
+            mode_path = pathlib.Path('/etc/cmp100-width.mode')
+            mode_text = mode_path.read_text().strip() if mode_path.is_file() else 'off'
+            limited = patch_selection(mode_text, targets)
+            if limited is not None:
+                skipped = [bdf for bdf in targets if bdf not in limited]
+                targets = limited
+                if skipped:
+                    print('BOOT_SKIP_UNSELECTED ' + ' '.join(skipped))
+    else:
+        targets = [normalize_bdf(args.bdf or '')]
+        if not args.bdf or not BDF.fullmatch(targets[0]):
+            print('ERROR: pass one BDF')
+            return 2
+        if targets[0] not in cmp_bdfs():
+            print('ERROR: ' + targets[0] + ' is not a CMP 10de:15c2')
+            return 2
+    if args.boot and not targets:
+        print('SKIP: no CMP 10de:15c2')
+        return 0
+    command = 'snapshot'
+    if args.apply or args.boot:
+        command = 'apply'
+    elif args.resume:
+        command = 'resume'
+    print('CMP100 gen2 ' + datetime.datetime.now().astimezone().isoformat(timespec='seconds'))
+    status = 0
+    with tempfile.TemporaryDirectory(prefix='cmp100-gen2-') as work:
+        binary = compile_bar(work)
+        for bdf in targets:
+            code = one_card(binary, bdf, command)
+            if args.boot:
+                if code != 0:
+                    print('BOOT_SKIP ' + bdf + ' code=%d' % code)
+                continue
+            if command == 'snapshot':
+                if code != 0:
+                    status = code
+                continue
+            return code
+    return 0 if args.boot else status
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print('ERROR: interrupted')
+        sys.exit(2)

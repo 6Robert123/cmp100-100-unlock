@@ -19,7 +19,7 @@ sudo bash unlock/cmp100-12gb.sh --check
 sudo bash unlock/cmp100-12gb.sh --apply
 ```
 
-A later native Linux experiment reports PCIe Gen2 ×16 on one card, with 12 GiB reported by NVML and 11,264 MiB covered by a quick memory test. See the [experiment notes](docs/PCIE_GEN2_X16_12GIB_EN.md) and [full validation guide in Russian](docs/PCIE_GEN2_X16_12GIB_RU.md). Earlier measurements below are historical controls.
+A later native Linux experiment reports PCIe Gen2 ×16 on one card, with 12 GiB reported by NVML and 11,264 MiB covered by a quick memory test. The tested board had PCIe AC-coupling capacitors fitted on all lanes. In one run, NVML showed Gen1 while paired `LnkSta` showed Gen2 (5.0 GT/s). See the [experiment notes](docs/PCIE_GEN2_X16_12GIB_EN.md) and [full validation guide in Russian](docs/PCIE_GEN2_X16_12GIB_RU.md). Earlier measurements below are historical controls.
 
 ## Start here
 

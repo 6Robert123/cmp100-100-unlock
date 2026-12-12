@@ -1,5 +1,7 @@
 # 🔓 NVIDIA CMP 100-100 patch (GP100, Linux)
 
+> ⚠️ The native width patch currently works only in x16 slots. In x8 and x4 slots it fails before the width write: BAR0 reads back as 0xffffffff, and the cause of this BAR0 loss isn't known yet. A fix is in progress. Cards without the extra capacitors top out at x4.
+
 **The patch is ready: 12 GiB, PCIe Gen2, and link width on the next boot.**
 
 It's experimental: so far it's verified on one soldered card, and there is no full memory test yet.

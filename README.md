@@ -1,7 +1,7 @@
 # 🔓 NVIDIA CMP 100-100 12GB unlock (GP100, Linux)
 
 
-**12 GiB on Linux · Help finish Gen2 & x16**
+**12 GiB on Linux · Experimental native PCIe Gen2 ×16 report**
 
 Hi, I'm **6Robert123** 👋 I picked up an NVIDIA CMP 100-100 (GP100 / Pascal) second-hand for about $25. It's a mining card that ships with 6 GiB enabled, and I wanted to see how much more it could do. After a lot of digging it now comes up on Linux with **12,288 MiB** reported by the NVIDIA driver. A two-card hot `--apply` trial passed on 2 November 2026, and the historical evidence runs through 1 November 2026.
 
@@ -19,7 +19,7 @@ sudo bash unlock/cmp100-12gb.sh --check
 sudo bash unlock/cmp100-12gb.sh --apply
 ```
 
-Gen2 and physical x16 are not achieved. Review the prerequisites in [unlock/README.md](unlock/README.md) before `--apply`.
+A later native Linux experiment reports PCIe Gen2 ×16 on one card, with 12 GiB reported by NVML and 11,264 MiB covered by a quick memory test. See the [experiment notes](docs/PCIE_GEN2_X16_12GIB_EN.md) and [full validation guide in Russian](docs/PCIE_GEN2_X16_12GIB_RU.md). Earlier measurements below are historical controls.
 
 ## Start here
 

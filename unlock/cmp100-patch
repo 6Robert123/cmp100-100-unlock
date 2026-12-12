@@ -2,11 +2,12 @@
 # Copyright (c) 2026 6Robert123
 # Copyright (c) 2026 NotebookKiller
 # SPDX-License-Identifier: MIT
-"""CMP 100-100 patch. Three actions, no card nicknames.
+"""CMP 100-100 patch. 12 GiB and Gen2 on the next boot.
 
 No arguments: read-only list of CMP 100-100 cards by PCI address.
---all: arm the patch for every such card on the next boot.
-Addresses: arm it only for those cards.
+--all: arm 12 GiB and Gen2 for every such card.
+Addresses: arm 12 GiB and Gen2 only for those cards.
+--width: also try to train a wider link. This disables the link.
 --remove: delete the installed boot files.
 
 Nothing here resets a GPU, flashes SPI, or reboots.
@@ -28,10 +29,12 @@ def diagnose():
     code = run([sys.executable, str(HERE / 'cmp100-id')])
     me = pathlib.Path(sys.argv[0])
     print('Дальше, из папки с unlock:')
-    print('  все карты:    sudo python3 %s --all' % me)
-    print('  выбранные:    sudo python3 %s АДРЕС' % me)
-    print('  убрать патч:  sudo python3 %s --remove' % me)
+    print('  12 ГиБ и Gen2, все карты:   sudo python3 %s --all' % me)
+    print('  12 ГиБ и Gen2, выбранные:   sudo python3 %s АДРЕС' % me)
+    print('  ещё и ширина, осторожно:    sudo python3 %s --all --width' % me)
+    print('  убрать патч:                sudo python3 %s --remove' % me)
     print('Адрес бери из списка выше. Патч включится после перезагрузки.')
+    print('Обычный патч ширину не меняет. --width гасит линк: если карта не ответит, выключи машину полностью.')
     return code
 
 
@@ -67,9 +70,11 @@ def card_from_address(bdf, present, upstream_of):
     return None, False
 
 
-def install(mode):
+def install(scope, width):
     if need_root():
         return 2
+    kind = '16' if width else '12'
+    mode = kind + ' all' if scope == 'all' else kind + ' ' + ' '.join(scope)
     code = run(['bash', str(HERE / 'cmp100-12gb.sh'), '--install'])
     if code != 0:
         return code
@@ -78,17 +83,29 @@ def install(mode):
         return code
     print('Патч записан: ' + mode)
     print('Карты сейчас не переключались. Патч включится после перезагрузки.')
-    print('12 ГиБ, Gen2 и ширина будут только на выбранных CMP 100-100. Остальные карты не трогаются.')
+    if width:
+        print('На выбранных CMP 100-100 будут 12 ГиБ, Gen2 и попытка ширины. Остальные карты не трогаются.')
+        print('Попытка ширины гасит линк. Если карта перестанет отвечать, выключи машину полностью. Прошивать не нужно.')
+    else:
+        print('На выбранных CMP 100-100 будут 12 ГиБ и Gen2. Ширина линка не меняется. Остальные карты не трогаются.')
     return 0
 
 
 def main(argv):
+    if '--width' in argv:
+        argv = [item for item in argv if item != '--width']
+        width = True
+    else:
+        width = False
     if '--remove' in argv:
-        if len(argv) != 1:
+        if width or len(argv) != 1:
             print('Снятие отдельно: sudo python3 %s --remove' % pathlib.Path(sys.argv[0]))
             return 2
         return remove()
     if not argv:
+        if width:
+            print('--width нужен вместе с --all или с адресом карты.')
+            return 2
         return diagnose()
     if '--all' in argv:
         if len(argv) != 1:
@@ -98,7 +115,7 @@ def main(argv):
         if not present:
             print('CMP 100-100 (10de:15c2) не найдены. Ничего не записано.')
             return 2
-        return install('16 all')
+        return install('all', width)
     gen2 = load_gen2()
     present = gen2.cmp_bdfs()
     chosen = []
@@ -117,7 +134,7 @@ def main(argv):
         if card in chosen:
             continue
         chosen.append(card)
-    return install('16 ' + ' '.join(chosen))
+    return install(chosen, width)
 
 
 if __name__ == '__main__':

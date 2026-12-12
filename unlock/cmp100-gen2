@@ -96,15 +96,17 @@ def patch_selection(text, present):
     """Cards a boot hook may touch.
 
     None means the mode file is off and the caller keeps its own default.
-    A list is the CMP addresses from the mode file. '16 all' is every card
-    in present. A named address that is not a CMP in present is left out.
+    A list is the CMP addresses from the mode file. '12' selects cards for
+    12 GiB and Gen2 and does not request a width cycle. '16 all' is every
+    card in present, with the width cycle. A named address that is not a
+    CMP in present is left out.
     """
     if boot_width_action(text) == 'off':
         return None
     parts = [item.lower() for item in str(text).split()]
-    if parts == ['all'] or (parts[:1] == ['16'] and (len(parts) == 1 or parts[1:] == ['all'])):
+    if parts == ['all'] or (parts[:1] in (['12'], ['16']) and (len(parts) == 1 or parts[1:] == ['all'])):
         return list(present)
-    if not parts or parts[0] != '16' or 'all' in parts[1:]:
+    if not parts or parts[0] not in ('12', '16') or 'all' in parts[1:]:
         return []
     chosen = []
     for item in parts[1:]:

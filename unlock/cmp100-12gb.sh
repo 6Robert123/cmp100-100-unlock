@@ -538,9 +538,9 @@ def main(argv=None,backend_factory=LinuxBackend,script=None):
         except OSError:mode='off'
         if mode not in ('','off','0','false','no'):
             parts=mode.split()
-            if parts==['all'] or (parts and parts[0]=='16' and (len(parts)==1 or parts[1:]==['all'])):
+            if parts==['all'] or (parts and parts[0] in ('12','16') and (len(parts)==1 or parts[1:]==['all'])):
                 allow=set(names)
-            elif parts and parts[0]=='16' and 'all' not in parts[1:]:
+            elif parts and parts[0] in ('12','16') and 'all' not in parts[1:]:
                 allow=set()
                 for item in parts[1:]:
                     b=item.strip().lower()

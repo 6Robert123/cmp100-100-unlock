@@ -573,6 +573,9 @@ def parse_mode(text):
     if gen2.boot_width_action(text) == 'off':
         return 'off', None, None
     parts = str(text).split()
+    # '12' selects cards for memory and Gen2. It must not disable the link.
+    if parts and parts[0] == '12':
+        return 'off', None, None
     if parts == ['all']:
         return 'run', 16, 'all'
     if not parts or parts[0] != '16':

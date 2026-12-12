@@ -99,10 +99,14 @@ class Gen2Bits(unittest.TestCase):
         self.assertEqual(width.parse_mode('16 all 0000:02:00.0'), ('bad', None, None))
         self.assertEqual(width.parse_mode('16 0000:02:00.0 0000:02:00.0'), ('bad', None, None))
         self.assertEqual(width.parse_mode('8 0000:02:00.0'), ('bad', None, None))
+        self.assertEqual(width.parse_mode('12 0000:02:00.0'), ('off', None, None))
+        self.assertEqual(width.parse_mode('12 all'), ('off', None, None))
         present = ['0000:01:00.0', '0000:02:00.0', '0000:03:00.0']
         self.assertIsNone(gen2.patch_selection('off', present))
         self.assertEqual(gen2.patch_selection('16 0000:02:00.0', present), ['0000:02:00.0'])
         self.assertEqual(gen2.patch_selection('16 all', present), present)
+        self.assertEqual(gen2.patch_selection('12 0000:02:00.0', present), ['0000:02:00.0'])
+        self.assertEqual(gen2.patch_selection('12 all', present), present)
         self.assertEqual(gen2.patch_selection('16 0000:09:00.0', present), [])
         saved = width.gen2.cmp_bdfs
         width.gen2.cmp_bdfs = lambda: ['0000:01:00.0', '0000:02:00.0']

@@ -2,13 +2,13 @@
 
 > ⚠️ The native width patch currently works only in x16 slots. In x8 and x4 slots it fails before the width write: BAR0 reads back as 0xffffffff, and the cause of this BAR0 loss isn't known yet. A fix is in progress. Cards without the extra capacitors top out at x4.
 
-**The patch is ready: 12 GiB, PCIe Gen2, and link width on the next boot.** (x16 slots only for now)
+**The patch is ready: 12 GiB and PCIe Gen2 on the next boot.** Width is a separate step, and only in x16 slots for now.
 
-It's experimental: so far it's verified on one soldered card, and there is no full memory test yet.
+It's experimental: 12 GiB and Gen2 are the ordinary install. The width step is verified on one soldered card so far, and there is no full memory test yet.
 
 Hi, I'm **6Robert123** 👋 This is a volatile Linux patch for the NVIDIA CMP 100-100 (`10de:15c2`, GP100). SPI and VBIOS stay untouched. The state is lost when power is removed, and the installed patch applies again at the next boot. This is not the GV100 CMP100-210 project.
 
-On the cards you choose, the next boot brings up **12,288 MiB**, **Gen2 (5.0 GT/s)**, and the width those lanes can actually train (in x16 slots only for now). Every other card is left alone. The installer does not reboot the machine.
+On the cards you choose, the next boot brings up **12,288 MiB** and **Gen2 (5.0 GT/s)**. The link keeps the width it already trained. Every other card is left alone. The installer does not reboot the machine.
 
 [Русская версия](README_RU.md)
 
@@ -35,7 +35,14 @@ sudo python3 unlock/cmp100-patch 0000:02:00.0
 sudo python3 unlock/cmp100-patch 0000:01:00.0 0000:03:00.0
 ```
 
-Remove the boot files. The card is not reset and nothing is flashed. The current 12 GiB and width stay until the next reboot. After that reboot the card starts at 6,144 MiB and its stock width:
+A wider link is a separate step. It disables the link during that boot. Run it only when you can power the machine off fully if a card stops answering:
+
+```sh
+sudo python3 unlock/cmp100-patch --all --width
+sudo python3 unlock/cmp100-patch 0000:02:00.0 --width
+```
+
+Remove the boot files. The card is not reset and nothing is flashed. The current 12 GiB and link stay until the next reboot. After that reboot the card starts at 6,144 MiB and its stock width:
 
 ```sh
 sudo python3 unlock/cmp100-patch --remove
@@ -44,6 +51,14 @@ sudo python3 unlock/cmp100-patch --remove
 Needs Linux x86_64, Python 3, an NVIDIA driver, `gcc`/`cc`, and the usual PCI tools. The boot patch builds its small C helpers on your machine, so a C compiler (`build-essential` on Ubuntu) has to be installed. Kernel headers are not needed. glibc 2.38 or newer runs the pinned helper. Older glibc, including 2.35, builds [`gp100_cfg1_race_optfbio.c`](unlock/historical/gp100_cfg1_race_optfbio.c) on the machine. The measured native run used kernel 6.8, driver 580.196.07, and that source build.
 
 If the link does not come back, power the machine off fully and unplug it. Do not flash.
+
+## Be careful with the width step
+
+The ordinary install leaves the trained width alone. Gen2 changes speed and keeps that width. A card that already comes up at x4, x8, or x16 keeps it, and then receives 12 GiB and Gen2.
+
+`--width` tries to train more lanes. It turns the link off and on, then restores the PCI addresses. It currently works only in x16 slots. In x8 and x4 slots it fails before the width write: BAR0 reads back as 0xffffffff. See the warning at the top.
+
+On a later boot of two cards, a width cycle brought both links back at x1. One card reached 12,288 MiB. The other card failed inside the NVIDIA driver. A full power-off brought both cards back to 6,144 MiB and the stock link. When a card stops answering, power the machine off fully. Leave the width step for a boot where you can watch it. Do not flash, and do not repeat the cycle in the same boot.
 
 ## x16 only after the coupling capacitors
 

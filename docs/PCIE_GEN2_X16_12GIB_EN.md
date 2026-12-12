@@ -1,6 +1,6 @@
 # CMP 100-100 · Native PCIe Gen2 ×16 and 12 GiB observation
 
-The supported install is the [patch](../README.md). It applies 12 GiB, Gen2, and width on the next boot, only to the CMP 100-100 cards you choose.
+The supported install is the [patch](../README.md). It applies 12 GiB and Gen2 on the next boot, only to the CMP 100-100 cards you choose. The link keeps the width it already trained. `--width` is the separate step that tries to train more lanes, and it currently works only in x16 slots.
 
 On the soldered card, both endpoint and upstream `LnkSta` read `5.0 GT/s ×16`, the copy test reported 5669.1/6107.1 MiB/s H2D/D2H, and `PASS_QUICK` covered 11,264 MiB. NVML reported 12,288 MiB. This is the tested board and that memory range, not a full 12 GiB test.
 

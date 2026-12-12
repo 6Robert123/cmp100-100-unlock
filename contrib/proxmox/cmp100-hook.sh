@@ -22,6 +22,7 @@
 #                  upstream port (host-gen2-boot.sh -> host-gen2-apply.sh -> host-gen2-retrain.sh);
 #   WIDTH_EARLY=1  (needs GEN2=1) before the guest runs: pause the VM, advertise a wider link, cycle the link,
 #                  resume the VM; only then start the helper. Gave Gen2 x8 in an x8 slot.
+#   WIDTH_FIELD=4  optional experimental width advertisement with WIDTH_EARLY=1; default is 16.
 #   GEN2_DIR       where host-gen2-*.sh and bar0-probe are installed (default: the helper's directory).
 
 CONF=${CMP100_CONF:-/etc/default/cmp100}
@@ -36,6 +37,7 @@ TARGET=${TARGET:-0x02669000}
 PERIOD_US=${PERIOD_US:-200}
 GEN2=${GEN2:-0}
 WIDTH_EARLY=${WIDTH_EARLY:-0}
+WIDTH_FIELD=${WIDTH_FIELD:-16}
 GEN2_DIR=${GEN2_DIR:-$(dirname "$HELPER")}
 
 vmid=$1; phase=$2
@@ -74,10 +76,17 @@ post-start)
      || [ "$(basename "$(readlink "$D/driver" 2>/dev/null)" 2>/dev/null)" != vfio-pci ]; then
     log "$BDF is not a CMP 10de:15c2 bound to vfio-pci - not starting"; exit 0
   fi
+  if [ "$WIDTH_EARLY" = 1 ]; then
+    case "$WIDTH_FIELD" in
+      4|16) ;;
+      *) log "unsupported WIDTH_FIELD=$WIDTH_FIELD; early width step skipped (use 4 or 16)"; WIDTH_EARLY=0 ;;
+    esac
+  fi
   if [ "$GEN2" = 1 ] && [ "$WIDTH_EARLY" = 1 ] && [ -x "$GEN2_DIR/host-gen2-boot.sh" ]; then
     # Early mode: the gen2 unit pauses the VM, widens the link, resumes the VM and only THEN starts the
     # helper (its quiet window must match the guest boot), then applies Gen2 after the driver init.
     if systemd-run --unit="$unit_g2" --collect --quiet -E VMID="$vmid" -E BDF="$BDF" -E HELPER_UNIT="$unit" -E EARLY=1 \
+         -E WIDTH_FIELD="$WIDTH_FIELD" \
          -E HELPER="$HELPER" -E HELPER_TARGET="$TARGET" -E HELPER_TIMEOUT="$TIMEOUT" -E HELPER_QUIET="$QUIET" \
          -E HELPER_PERIOD_US="$PERIOD_US" "$GEN2_DIR/host-gen2-boot.sh"; then
       log "gen2 unit started (early width mode): it starts the helper after resuming the VM"

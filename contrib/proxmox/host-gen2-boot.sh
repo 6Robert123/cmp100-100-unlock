@@ -10,7 +10,7 @@
 #   and the Gen2 recipe + retrain went through, or GEN2_DEADLINE seconds pass.
 # Env from the hook: VMID, BDF, HELPER_UNIT. EARLY=1 also: HELPER, HELPER_TARGET, HELPER_TIMEOUT, HELPER_QUIET,
 #   HELPER_PERIOD_US.
-# Optional: GEN2_DEADLINE (420), GEN2_POLL (10), WIDTH_FIELD (16: advertise x16, the slot limits the link to x8),
+# Optional: GEN2_DEADLINE (420), GEN2_POLL (10), WIDTH_FIELD (16; set 4 for the experimental VM x4 path),
 #   MIN_WAIT (9) and MAX_WAIT (20): seconds to let vfio settle before touching BAR0.
 # The VM is ALWAYS resumed (trap). If it ever stays paused: qm resume <vmid>.
 # Log: journalctl -u cmp100-gen2-<vmid>; details /root/cmp100-gen2-boot-<vmid>.log
@@ -36,6 +36,10 @@ get() { echo "$1" | awk -v a="$2" '$1==a {print $NF; exit}'; }
 
 early_step() {
   local i out lc fs lc0 new w c cur last tlast
+  case "$WIDTH_FIELD" in
+    4|16) ;;
+    *) log "early: unsupported WIDTH_FIELD=$WIDTH_FIELD (expected 4 or 16): step skipped"; return 1 ;;
+  esac
   for i in 1 2 3 4 5 6 7 8 9 10; do
     if qm suspend "$VMID" >/dev/null 2>&1; then PAUSED=1; EVER_PAUSED=1; break; fi
     sleep 1

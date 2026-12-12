@@ -2,6 +2,8 @@
 
 **The patch is ready: 12 GiB, PCIe Gen2, and link width on the next boot.**
 
+It's experimental: so far it's verified on one soldered card, and there is no full memory test yet.
+
 Hi, I'm **6Robert123** 👋 This is a volatile Linux patch for the NVIDIA CMP 100-100 (`10de:15c2`, GP100). SPI and VBIOS stay untouched. The state is lost when power is removed, and the installed patch applies again at the next boot. This is not the GV100 CMP100-210 project.
 
 On the cards you choose, the next boot brings up **12,288 MiB**, **Gen2 (5.0 GT/s)**, and the width those lanes can actually train. Every other card is left alone. The installer does not reboot the machine.
@@ -37,7 +39,7 @@ Remove the boot files. The card is not reset and nothing is flashed. The current
 sudo python3 unlock/cmp100-patch --remove
 ```
 
-Needs Linux x86_64, Python 3, an NVIDIA driver, `gcc`, and the usual PCI tools. glibc 2.38 or newer runs the pinned helper. Older glibc, including 2.35, builds [`gp100_cfg1_race_optfbio.c`](unlock/historical/gp100_cfg1_race_optfbio.c) on the machine. The measured native run used kernel 6.8, driver 580.196.07, and that source build.
+Needs Linux x86_64, Python 3, an NVIDIA driver, `gcc`/`cc`, and the usual PCI tools. The boot patch builds its small C helpers on your machine, so a C compiler (`build-essential` on Ubuntu) has to be installed. Kernel headers are not needed. glibc 2.38 or newer runs the pinned helper. Older glibc, including 2.35, builds [`gp100_cfg1_race_optfbio.c`](unlock/historical/gp100_cfg1_race_optfbio.c) on the machine. The measured native run used kernel 6.8, driver 580.196.07, and that source build.
 
 If the link does not come back, power the machine off fully and unplug it. Do not flash.
 
@@ -49,19 +51,28 @@ x16 was measured after those capacitors were fitted, on a card in an x16 slot: b
 
 ![PCIe edge with the lane coupling capacitors fitted](docs/photos/cmp100-pcie-edge-full-x16-caps.jpg)
 
-*The row of small parts along the gold fingers is the coupling capacitors. x16 needs this row populated. More photos are in the [edge close-ups](docs/PCIE_ROADMAP.md#hardware-photos-the-modded-card-used-for-the-width-experiment).*
+*The row of small parts along the gold fingers is the coupling capacitors. x16 needs this row populated. Soldering is at your own risk, only if you are comfortable soldering. More photos are in the [edge close-ups](docs/PCIE_ROADMAP.md#hardware-photos-the-modded-card-used-for-the-width-experiment).*
 
 ## nvidia-smi can show Gen 1 while the link is Gen 2
 
 `nvidia-smi` stores `pcie.link.gen.current` when the driver first binds. Gen2 is trained after that sample, so the tool can keep showing generation **1** while `lspci` on the card and on the upstream port both read `5.0 GT/s`. 5.0 GT/s is Gen2. Lane width is a separate field.
 
-The patch binds the driver again without resetting the card. After that reread, `nvidia-smi` can show generation 2. Until the two agree, trust `LnkSta` on both ends. An idle card can also drop its current speed. Check again during a copy.
+In the published run, `nvidia-smi` still showed generation 1, so the measured speed comes from `lspci` `LnkSta` on both ends. Trust `LnkSta`. An idle card can also drop its current speed. Check again during a copy.
 
-## Thanks
+## Built together 🙌
 
-**NotebookKiller** mapped the width field and showed Gen2 ×8 together with 12 GiB under Proxmox/VFIO, including the runs that failed and the limits of that setup. The native patch is built on that work. See [pull request #6](https://github.com/6Robert123/cmp100-100-unlock/pull/6) and [issue #5](https://github.com/6Robert123/cmp100-100-unlock/issues/5). The Gen2 and width code is MIT, copyright 2026 6Robert123 and NotebookKiller.
+Gen2 and x16 on the CMP 100-100 are a community effort. This patch wouldn't exist without the people in the issues and PRs. Huge thanks to:
 
-Thank you to everyone who tested boards, sent logs, and kept asking about this card.
+- [@NotebookKiller](https://github.com/NotebookKiller) mapped the link width register `0x8C040[31:27]` and showed that full link training has to happen before the driver loads. Got Gen2 x8 together with 12 GiB in a Proxmox VM: [issue #5](https://github.com/6Robert123/cmp100-100-unlock/issues/5), [PR #3](https://github.com/6Robert123/cmp100-100-unlock/pull/3), [PR #6](https://github.com/6Robert123/cmp100-100-unlock/pull/6). The native patch is built on that work.
+- [@Anton559285](https://github.com/Anton559285) shared Gen2 patch files and test results on CMP 100-100, P104 and P102: [issue #1](https://github.com/6Robert123/cmp100-100-unlock/issues/1).
+- [@Boring-Klaus](https://github.com/Boring-Klaus) opened [issue #1](https://github.com/6Robert123/cmp100-100-unlock/issues/1) about x16 and shared VBIOS and GPU-Z data.
+- [@efwfwfewa151](https://github.com/efwfwfewa151) pointed us to xrip's [cmp50hx-unlock](https://github.com/xrip/cmp50hx-unlock) and raised the capacitor questions.
+- [@nimbler](https://github.com/nimbler) independently replicated 12 GiB: [issue #4](https://github.com/6Robert123/cmp100-100-unlock/issues/4).
+- [@xrip](https://github.com/xrip) wrote [cmp50hx-unlock](https://github.com/xrip/cmp50hx-unlock), which inspired ideas here.
+
+And thanks to everyone who tested boards, sent logs, and kept asking about this card!
+
+The Gen2 and width code is MIT, copyright 2026 6Robert123 and NotebookKiller.
 
 ## Still open: the fourth stack and the SM count
 
@@ -76,6 +87,8 @@ bash unlock/cmp100-12gb.sh --help
 sudo bash unlock/cmp100-12gb.sh --check
 sudo bash unlock/cmp100-12gb.sh --apply
 ```
+
+Short instruction: [unlock/INSTRUCT_RU.md](unlock/INSTRUCT_RU.md) (in Russian).
 
 Measurement notes: [English record](docs/PCIE_GEN2_X16_12GIB_EN.md), [Russian check procedure](docs/PCIE_GEN2_X16_12GIB_RU.md). Rows lower on this page that still say Gen1 x1 are earlier trials.
 

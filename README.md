@@ -2,13 +2,13 @@
 
 > ⚠️ The native width patch currently works only in x16 slots. In x8 and x4 slots it fails before the width write: BAR0 reads back as 0xffffffff, and the cause of this BAR0 loss isn't known yet. A fix is in progress. Cards without the extra capacitors top out at x4.
 
-**The patch is ready: 12 GiB, PCIe Gen2, and link width on the next boot.**
+**The patch is ready: 12 GiB, PCIe Gen2, and link width on the next boot.** (x16 slots only for now)
 
 It's experimental: so far it's verified on one soldered card, and there is no full memory test yet.
 
 Hi, I'm **6Robert123** 👋 This is a volatile Linux patch for the NVIDIA CMP 100-100 (`10de:15c2`, GP100). SPI and VBIOS stay untouched. The state is lost when power is removed, and the installed patch applies again at the next boot. This is not the GV100 CMP100-210 project.
 
-On the cards you choose, the next boot brings up **12,288 MiB**, **Gen2 (5.0 GT/s)**, and the width those lanes can actually train. Every other card is left alone. The installer does not reboot the machine.
+On the cards you choose, the next boot brings up **12,288 MiB**, **Gen2 (5.0 GT/s)**, and the width those lanes can actually train (in x16 slots only for now). Every other card is left alone. The installer does not reboot the machine.
 
 [Русская версия](README_RU.md)
 
@@ -47,7 +47,7 @@ If the link does not come back, power the machine off fully and unplug it. Do no
 
 ## x16 only after the coupling capacitors
 
-A stock CMP 100-100 leaves the upper-lane AC-coupling pads empty. Those lanes do not train, so the card comes up only as wide as the populated lanes, usually **x1**, even in an x16 slot. An x8 slot caps a soldered card at x8.
+A stock CMP 100-100 leaves the upper-lane AC-coupling pads empty. Those lanes do not train, so the card comes up only as wide as the populated lanes and tops out at **x4**, even in an x16 slot. In x8 and x4 slots the native width patch doesn't work yet (see the warning at the top).
 
 x16 was measured after those capacitors were fitted, on a card in an x16 slot: both ends at `5.0 GT/s x16`, 12,288 MiB, about 5669/6107 MiB/s host-to-device and device-to-host. The same tool on the unsoldered neighbors was about 391/398 MiB/s. A quick memory check covered 11,264 MiB with no failures. That is not a full 12 GiB test.
 

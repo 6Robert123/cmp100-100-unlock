@@ -12,7 +12,7 @@ This is a post-initialization experiment. A changed maximum capability is not a 
 
 ## Hardware photos: the modded card used for the width experiment
 
-These photos show the coupling capacitors along the PCIe edge. x16 was measured only after this row was populated. Empty pads train only as wide as the lanes that have capacitors, usually x1. Metadata was stripped, the images were resized, and the full-edge photo was cropped.
+These photos show the coupling capacitors along the PCIe edge. x16 was measured only after this row was populated. Empty pads train only as wide as the lanes that have capacitors and top out at x4. In x8 and x4 slots the native width patch doesn't work yet: it fails before the width write, BAR0 reads back as 0xffffffff, and the cause isn't known yet. A fix is in progress. Metadata was stripped, the images were resized, and the full-edge photo was cropped.
 
 ![Full PCIe edge: a row of small pads above the x16 fingers, populated with components](photos/cmp100-pcie-edge-full-x16-caps.jpg)
 

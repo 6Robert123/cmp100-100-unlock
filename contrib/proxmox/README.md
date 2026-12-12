@@ -70,7 +70,7 @@ issue #5 (and #2 for Gen2 x1).
 |---|---|---|
 | stock | Gen1 x1 | 207.5 / 209.0 MB/s |
 | Gen2 recipe + 2 retrains | Gen2 x1 | 416.7 / 418.4 MB/s |
-| early width + Gen2 (`WIDTH_FIELD=4`) | Gen2 x4 | author-reported VM trial; throughput and memory test not done |
+| manual early width + Gen2 (field value 4) | Gen2 x4 | author-reported VM trial on a card with all lane capacitors; throughput and memory test not done; new hook option not hardware tested |
 | early width + Gen2 (`WIDTH_FIELD=16`) | Gen2 x8 | author-reported VM trial in an x8 slot; memory test at Gen2 x8 not done |
 
 ### How it works
@@ -89,12 +89,14 @@ issue #5 (and #2 for Gen2 x1).
    - x4 advertised before or after the driver init -> x4 (the x4 trial is reported from a VM);
    - x16 advertised **after** the driver init on a running VM -> x1.
 
-   A wider link only works if the guest driver has not loaded yet. So `host-gen2-boot.sh` (hook
+   The reported automatic x8 route sets width before the guest driver loads. The manual VM x4
+   trial also trained x4 after init, but the Windows guest rebooted on resume. So `host-gen2-boot.sh` (hook
    option `WIDTH_EARLY=1`) pauses the VM right after `qm start`, waits for the vfio resets, checks the
    card is in the pre-init state, writes the selected `WIDTH_FIELD` to `0x8C040[31:27]`, cycles Link Disable
    (`host-gen2-linkcycle.sh`), resumes the VM, starts the 12 GB helper and finally runs step 1. In the reported
    x8-slot trial, `WIDTH_FIELD=16` resulted in **Gen2 x8**. `WIDTH_FIELD=4` is an optional experimental VM
-   path; the current report says Gen2 x4 trained, but gives no x4 bandwidth or memory-test result.
+   path; the manual VM report says Gen2 x4 trained on a card with all lane capacitors, but gives no
+   x4 bandwidth or memory-test result. This new x4 hook option has not been run on hardware.
 
    **Native x4 is not verified.** The x4 observation is from a Proxmox VM on one HP Gen8 host; do not treat it
    as evidence that the same option works in a native boot.
@@ -156,9 +158,10 @@ VMID=<vmid> TARGET=1 WIDTH_MIN=1 ./host-gen2-linkcycle.sh 0000:XX:00.0 --apply
 qm resume <vmid>      # then the 12 GB helper, then host-gen2-apply.sh as above
 ```
 
-For the reported VM x4 trial, set `WIDTH_FIELD=4` in `/etc/default/cmp100` with `GEN2=1` and
+To try the experimental x4 hook, set `WIDTH_FIELD=4` in `/etc/default/cmp100` with `GEN2=1` and
 `WIDTH_EARLY=1`; the hook passes the value to `host-gen2-boot.sh`, which writes `0x8C040=0x20009000`
-in the pre-init state. The same `qm suspend` requirement applies. Native x4 remains unverified.
+in the pre-init state. The same `qm suspend` requirement applies. The reported x4 trial was manual;
+this hook path and native x4 remain unverified on hardware.
 
 The test card has the AC-coupling capacitors fitted on all 16 lanes (see issue #1); it trained x8
 because the slot is x8. Not verified: other hosts, an x16 slot (lanes 8-15), boards without those

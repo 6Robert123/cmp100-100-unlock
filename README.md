@@ -49,7 +49,7 @@ If the link does not come back, power the machine off fully and unplug it. Do no
 
 A stock CMP 100-100 leaves the upper-lane AC-coupling pads empty. Those lanes do not train, so the card comes up only as wide as the populated lanes and tops out at **x4**, even in an x16 slot. In x8 and x4 slots the native width patch doesn't work yet (see the warning at the top).
 
-x16 was measured after those capacitors were fitted, on a card in an x16 slot: both ends at `5.0 GT/s x16`, 12,288 MiB, about 5669/6107 MiB/s host-to-device and device-to-host. The same tool on the unsoldered neighbors was about 391/398 MiB/s. A quick memory check covered 11,264 MiB with no failures. That is not a full 12 GiB test.
+x16 was measured after those capacitors were fitted, on a card in an x16 slot: both ends at `5.0 GT/s x16`, 12,288 MiB, about 5669/6107 MiB/s host-to-device and device-to-host. The same tool on the other two cards was about 391/398 MiB/s; their capacitor population was not documented in that report. A quick memory check covered 11,264 MiB with no failures. That is not a full 12 GiB test.
 
 ![PCIe edge with the lane coupling capacitors fitted](docs/photos/cmp100-pcie-edge-full-x16-caps.jpg)
 

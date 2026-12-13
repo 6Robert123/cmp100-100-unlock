@@ -34,7 +34,6 @@ Read [corrections](../docs/REVIEW_CORRECTIONS.md) before interpreting old report
 - [evidence_20261030_cmp02_x16/ifr_phase_primary/RESULT_RU.md](archive/evidence_20261030_cmp02_x16/ifr_phase_primary/RESULT_RU.md)
 - [evidence_20261030_cmp02_x16/high5_mask_producers/RESULT_RU.md](archive/evidence_20261030_cmp02_x16/high5_mask_producers/RESULT_RU.md)
 - [evidence_20261030_cmp02_x16/native_mods_width_entry/RESULT_RU.md](archive/evidence_20261030_cmp02_x16/native_mods_width_entry/RESULT_RU.md)
-- [evidence_20261031_cmp02_x16/HANDOFF_CPU_TEST_DONE_PAUSED_20261031_RU.md](archive/evidence_20261031_cmp02_x16/HANDOFF_CPU_TEST_DONE_PAUSED_20261031_RU.md)
 - [evidence_20261031_cmp02_x16/separated_max_native_width_01/execution_01/RESULT_RU.md](archive/evidence_20261031_cmp02_x16/separated_max_native_width_01/execution_01/RESULT_RU.md)
 - [evidence_20261031_cmp02_x16/separated_max_native_width_01/execution_01/RECOVERY_RESULT_RU.md](archive/evidence_20261031_cmp02_x16/separated_max_native_width_01/execution_01/RECOVERY_RESULT_RU.md)
 - [evidence_20261031_cmp02_x16/separated_max_native_width_01/confound_audit_01/RESULT_RU.md](archive/evidence_20261031_cmp02_x16/separated_max_native_width_01/confound_audit_01/RESULT_RU.md)

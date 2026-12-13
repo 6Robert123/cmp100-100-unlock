@@ -4,7 +4,7 @@ Project name: **CMP 100-100 UNLOCK**. Author: **6Robert123**.
 
 The install path is [`cmp100-patch`](cmp100-patch): 12 GiB and Gen2 on the next boot, for every CMP 100-100 or for chosen PCI addresses. A wider link is the separate `--width` step. Instructions are on the [main page](../README.md). The notes below describe the 12 GiB initializer that the patch calls.
 
-One `.sh` contains a Python 3.8+ stdlib controller and the exact pinned historical helper ELF. Linux x86_64 and glibc >=2.38 are required (the archived helper was used on Ubuntu 24.04). A [two-CMP hot apply trial](../validation/hardware_20261102/README.md) passed; mixed NVIDIA hosts and cold boot remain hardware-unvalidated.
+One `.sh` contains a Python 3.8+ stdlib controller and the exact pinned historical helper ELF. Linux x86_64 is required. With glibc 2.38 or newer the pinned helper runs (it was used on Ubuntu 24.04); with older glibc the embedded helper source is built with gcc. A [two-CMP hot apply trial](../validation/hardware_20261102/README.md) passed; mixed NVIDIA hosts and cold boot remain hardware-unvalidated.
 
 ## Modes
 
@@ -45,7 +45,7 @@ Installing the entry does not run it. Do not enable a second initializer while t
 
 Commands/helper windows are bounded. Failure stops/reaps the current helper, restores touched reset-method/override settings, reports partial state and exits nonzero. Before any reset, a lost original binding may be restored; after a reset it does not probe without a helper or perform a reset retry/reboot. A later-card failure does not erase the earlier cards' observed result and is never reported as all-card success. Preserve the private log directory printed under `/var/log/cmp100-12gb-*` and inspect state before recovery.
 
-The historical deployed ELF SHA is `a1ca427cb84f3225a5d337ebeaed20cdf1673d6ea7a5ee68a0dacf2bc8d88de6`. Its exact matching source/build recipe is still missing. A supplied [VRAM log](../validation/vram_alias_20261102/REVIEW_RU.md) now records two successful 11264-MiB full-mode runs. That supplied memory log does not test this initializer or all 12288 MiB; the separate new trial tests initialization/capacity only. NVIDIA-reported 12288 MiB is a capacity observation, not proof of all-address stability, physical HBM density or a fourth stack. Gen2/x16 are outside this initializer.
+The historical deployed ELF SHA is `a1ca427cb84f3225a5d337ebeaed20cdf1673d6ea7a5ee68a0dacf2bc8d88de6`. Its source is published as `unlock/historical/gp100_cfg1_race_optfbio.c`; byte-identical output needs the original toolchain (GCC 13.3, Ubuntu 24.04). A supplied [VRAM log](../validation/vram_alias_20261102/REVIEW_RU.md) now records two successful 11264-MiB full-mode runs. That supplied memory log does not test this initializer or all 12288 MiB; the separate new trial tests initialization/capacity only. NVIDIA-reported 12288 MiB is a capacity observation, not proof of all-address stability, physical HBM density or a fourth stack. Gen2/x16 are outside this initializer.
 
 The server's historical multi-card boot worked using a global unload/reload loop with ignored errors. The later archived V3 alternative failed at its first core load; it does not validate this candidate. [Method comparison](../docs/MULTICARD_METHOD_REVIEW.md).
 

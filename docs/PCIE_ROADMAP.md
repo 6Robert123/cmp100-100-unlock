@@ -1,4 +1,4 @@
-# Gen2 and x16: handoff to contributors
+# Gen2 and x16: notes for contributors
 
 Author: 6Robert123. Scope is GP100/Pascal CMP 100-100. GV100/Volta CMP100-210 and other CMP architectures are controls or hypotheses, not validated interchangeable methods.
 
@@ -12,7 +12,7 @@ This is a post-initialization experiment. A changed maximum capability is not a 
 
 ## Hardware photos: the modded card used for the width experiment
 
-These photos show the coupling capacitors along the PCIe edge. x16 was measured only after this row was populated. Empty pads train only as wide as the lanes that have capacitors and top out at x4. In x8 and x4 slots the native width patch doesn't work yet: it fails before the width write, BAR0 reads back as 0xffffffff, and the cause isn't known yet. A fix is in progress. Metadata was stripped, the images were resized, and the full-edge photo was cropped.
+These photos show the coupling capacitors along the PCIe edge. x16 was measured only after this row was populated. On a stock card the pads are empty: only lanes with capacitors can train (reported limit x4). `--width` works only in x16 slots so far (see the main page). Metadata was stripped, the images were resized, and the full-edge photo was cropped.
 
 ![Full PCIe edge: a row of small pads above the x16 fingers, populated with components](photos/cmp100-pcie-edge-full-x16-caps.jpg)
 

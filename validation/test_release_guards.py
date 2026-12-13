@@ -10,9 +10,13 @@ from pathlib import Path
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parent.parent
 sys.path.insert(0,str(ROOT/'tools'))
+import privacy_scan
 from privacy_scan import scan_text,scan_tree
+# Synthetic stand-ins for the hashed private identifiers.
+privacy_scan.KNOWN_ID_SHA256.add(privacy_scan._sha('00c0ffee'))
+privacy_scan.OLD_HOST_SHA256.add(privacy_scan._sha('examplehost0'))
 
-FIXTURES=['Qm9hcmQgU2VyLiBOby4gOiBQSDQwMC1DMDItMjU3OQ==', 'UHJvamVjdCA6IEg0MDAtMDEwMA==', 'Uk9NIEhhc2ggOiAzMkQxQjczQThDQ0NCRjUzNzhDQTYwN0RGRjA5MkM0OA==', 'R1BVLTljZGY5MDE04oCm', 'Ym9vdCBpZCA2NDQxZWQ1NOKApg==', 'Ym9vdCBpZCA4NzVjZjUwMeKApg==', 'cGFzc3dvcmRsZXNzIHN1ZG8=', 'dXNlciBsYWI=', 'c3NoIGBsYWJg', 'L1VzZXJzL3JvYmVydC9Eb2N1bWVudHMvcHJpdmF0ZQ==', 'MTkyLjE2OC44LjIxOA==', 'cmVzZWFyY2gvYXJjaGl2ZS9sYWI5dGIvc291cmNlLmM=']
+FIXTURES=['Qm9hcmQgU2VyLiBOby4gOiBQSDAwMC1YMDAtMDAwMA==', 'UHJvamVjdCA6IFgwMDAtMDAwMA==', 'Uk9NIEhhc2ggOiAwMDExMjIzMzQ0NTU2Njc3ODg5OUFBQkJDQ0RERUVGRg==', 'R1BVLTAwMDBhYWFh4oCm', 'Ym9vdCBpZCAwMGMwZmZlZeKApg==', 'Ym9vdCBpZCAwMGMwZmZlZeKApg==', 'cGFzc3dvcmRsZXNzIHN1ZG8=', 'dXNlciBsYWI=', 'c3NoIGBsYWJg', 'L1VzZXJzL3NvbWVvbmUvRG9jdW1lbnRzL3ByaXZhdGU=', 'MTAuMC4wLjE=', 'cmVzZWFyY2gvYXJjaGl2ZS9leGFtcGxlaG9zdDAvc291cmNlLmM=']
 
 class ReleaseGuards(unittest.TestCase):
  def test_identity_regressions(self):

@@ -19,7 +19,3 @@ Read this before historical reports. Reports are retained for their observations
 - **HBM:** logical masks/geometry fields do not determine fitted die density or physical package mapping. 4 GiB/stack does not choose stack height. GV100 is Volta, not Pascal.
 
 When a report conflicts with this file, retain the raw observation but use the narrower claim above. External architecture/library recommendations are not newly verified for this packaging task; archived source URLs retain their historical context.
-
-## Public release audit correction
-
-The initial scrub missed board serial fields, truncated identifiers and hostname-bearing paths. The initial validator checked integrity and links, not privacy. That PASS was insufficient for publication. The public copies have been re-scrubbed; a separate bounded pattern scanner is now included in validation. Historical multi-card shell wrappers are not endorsed. The initial public multi-card path was first disabled. The current revision replaces it with an offline-tested per-device candidate; a subsequent two-CMP hot apply trial passed, with mixed NVIDIA hosts and cold boot still untested on hardware. See [trial evidence](../validation/hardware_20261102/README.md). See MULTICARD_METHOD_REVIEW.md for the historical/new-method distinction.

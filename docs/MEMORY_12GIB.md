@@ -11,7 +11,7 @@ The archived deployed Linux x86_64 helper is `unlock/historical/gp100_cfg1_race.
 SHA256 a1ca427cb84f3225a5d337ebeaed20cdf1673d6ea7a5ee68a0dacf2bc8d88de6
 ```
 
-Its exact source/build recipe was not found in the searched project and adjacent archives. The historical `gp100_cfg1_race.legacy.c` hardcodes FBPA indices and is explicitly a different implementation. Do not compile it and label the result the deployed helper. The binary and disassembly are retained to allow review of what actually ran; they are not a source-reproducible release.
+Its source is now published as `unlock/historical/gp100_cfg1_race_optfbio.c` (functions, constants and output strings match the ELF; byte-identical output needs GCC 13.3 on Ubuntu 24.04). The historical `gp100_cfg1_race.legacy.c` hardcodes FBPA indices and is explicitly a different implementation. Do not compile it and label the result the deployed helper. The binary and disassembly are retained to allow review of what actually ran; byte-identical rebuilds need that original toolchain.
 
 ## Static software path
 

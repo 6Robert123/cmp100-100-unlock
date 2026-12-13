@@ -6,6 +6,12 @@ Hi, I'm **6Robert123** 👋 This is a volatile Linux patch for the NVIDIA CMP 10
 
 [Русская версия](README_RU.md)
 
+**What to download**
+
+- **12 GiB + Gen2, current** (everything on this page): [ZIP of current main](https://github.com/6Robert123/cmp100-100-unlock/archive/refs/heads/main.zip) or `git clone`.
+- **Intermediate, first Gen2/x16 publication from December 12**: [pre-release .3](https://github.com/6Robert123/cmp100-100-unlock/releases/tag/docs-2026.12.12-gen2-x16.3). It doesn't have the x8/x4 slot warning yet. Kept for history.
+- **12 GiB only**, the tested build from November 2: [release v2026.11.02.2](https://github.com/6Robert123/cmp100-100-unlock/releases/tag/v2026.11.02.2). Kept for history.
+
 ## Link width: soldered card vs stock card
 
 - **Card with the PCIe lane AC-coupling capacitors soldered: width works.** It runs at x16 in every x16 slot tried and at x8 in an x8 slot (x4 slots not tried). Measured on one such card in an x16 slot: both ends `5.0 GT/s x16`, 12,288 MiB, about 5669/6107 MiB/s host-to-device/device-to-host.

@@ -18,7 +18,7 @@ Hi, I'm **6Robert123** 👋 This is a volatile Linux patch for the NVIDIA CMP 10
 
 ## Known problems
 
-- `--width`: in x8 and x4 slots it stops before the width write: BAR0 reads back as `0xffffffff`, cause unknown.
+- `--width`: in x8 and x4 slots it stops before the width write: BAR0 reads back as `0xffffffff`, cause unknown. Without `--width` a soldered card in an x8 slot runs as x8.
 - In one boot with two cards, the width cycle left both links at x1: one card reached 12,288 MiB, the other failed in the NVIDIA driver. A full power-off brought both back to 6,144 MiB and the stock link.
 - `nvidia-smi` can show Gen 1 while the link runs at 5.0 GT/s (Gen2): it samples the link before the Gen2 retrain. Trust `lspci -vv` `LnkSta` on the card and on its upstream port. An idle link can drop speed: check during a copy.
 - Memory: a quick check covered 11,264 MiB with no failures. That is not a full 12 GiB test.

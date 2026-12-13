@@ -1,10 +1,10 @@
 # CMP 100-100 · Native PCIe Gen2 ×16 and 12 GiB observation
 
-The supported install is the [patch](../README.md). It applies 12 GiB and Gen2 on the next boot, only to the CMP 100-100 cards you choose. The link keeps the width it already trained. `--width` is the separate step that tries to train more lanes, and it currently works only in x16 slots.
+The supported install is the [patch](../README.md). It applies 12 GiB and Gen2 on the next boot, only to the CMP 100-100 cards you choose. The link keeps the width it already trained. `--width` is the separate step that tries to train more lanes.
 
 On the soldered card, both endpoint and upstream `LnkSta` read `5.0 GT/s ×16`, the copy test reported 5669.1/6107.1 MiB/s H2D/D2H, and `PASS_QUICK` covered 11,264 MiB. NVML reported 12,288 MiB. This is the tested board and that memory range, not a full 12 GiB test.
 
-**Width: soldered card vs stock card.** On a card with the lane coupling capacitors soldered, width works: the x16 result above was measured on such a card in an x16 slot (photo on the main page). On a stock card with empty pads width can be a problem: only lanes with capacitors can train, and the reported limit is x4. There is no Gen2 x16 measurement here on a board with empty pads. `--width` works only in x16 slots so far; in x8 and x4 slots it stops before the width write (BAR0 reads `0xffffffff`, cause unknown).
+**Width: soldered card vs stock card.** On a card with the lane coupling capacitors soldered, width works: the x16 result above was measured on such a card in an x16 slot (photo on the main page). On a stock card with empty pads width can be a problem: only lanes with capacitors can train, and the reported limit is x4. There is no Gen2 x16 measurement here on a board with empty pads. In x8 and x4 slots `--width` stops before the width write (BAR0 reads `0xffffffff`, cause unknown).
 
 **nvidia-smi can show Gen 1 while the link is Gen 2.** In one native run, `nvidia-smi` reported Gen 1 while both `LnkSta` ends read `5.0 GT/s ×16`, and the copy test moved data on that link. The driver had sampled the link before the Gen2 retrain. In the published run, `nvidia-smi` still showed generation 1, so the measured speed comes from `lspci` `LnkSta` on both ends. Generation and lane width are separate fields. An idle card can also drop its current speed. If the numbers disagree, read both `LnkSta` ends in the same boot, at idle and during a copy. [NVIDIA SMI documentation](https://docs.nvidia.com/deploy/nvidia-smi/index.html#gpu-link-information)
 

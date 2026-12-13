@@ -12,7 +12,7 @@ This is a post-initialization experiment. A changed maximum capability is not a 
 
 ## Hardware photos: the modded card used for the width experiment
 
-These photos show the coupling capacitors along the PCIe edge. x16 was measured only after this row was populated. On a stock card the pads are empty: only lanes with capacitors can train; with the width patch the result varies (no effect, x1 or x4). In x8 and x4 slots `--width` stops before the width write; without `--width` a soldered card in an x8 slot runs as x8 (see the main page). Metadata was stripped, the images were resized, and the full-edge photo was cropped.
+These photos show the coupling capacitors along the PCIe edge. x16 was measured only after this row was populated. On a stock card the pads are empty: only lanes with capacitors can train; with the width patch the result varies (no effect, x1 or x4). In x8 slots `--width` stops before the width write; without `--width` a soldered card in an x8 slot runs as x8 (see the main page). Metadata was stripped, the images were resized, and the full-edge photo was cropped.
 
 ![Full PCIe edge: a row of small pads above the x16 fingers, populated with components](photos/cmp100-pcie-edge-full-x16-caps.jpg)
 

@@ -14,7 +14,7 @@ Hi, I'm **6Robert123** 👋 This is a volatile Linux patch for the NVIDIA CMP 10
 
 ## Link width: soldered card vs stock card
 
-- **Card with the PCIe lane AC-coupling capacitors soldered: width works.** It runs at x16 in every x16 slot tried and at x8 in an x8 slot (one run on a soldered card) (x4 slots not tried). Measured on one such card in an x16 slot: both ends `5.0 GT/s x16`, 12,288 MiB, about 5669/6107 MiB/s host-to-device/device-to-host.
+- **Card with the PCIe lane AC-coupling capacitors soldered: width works.** It runs at x16 in every x16 slot tried and at x8 in an x8 slot (one run on a soldered card; x4 slots not tried). Measured on one such card in an x16 slot: both ends `5.0 GT/s x16`, 12,288 MiB, about 5669/6107 MiB/s host-to-device/device-to-host.
 - **Stock card (capacitor pads of the upper lanes empty): width can be a problem.** With the width patch it is unstable: sometimes it does not work, sometimes the link comes up x1, sometimes x4. Only lanes with capacitors can train.
 - The ordinary install (without `--width`) does not change width: the card keeps the width it trained and gets 12 GiB and Gen2.
 

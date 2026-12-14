@@ -144,6 +144,8 @@ sudo bash unlock/cmp100-12gb.sh --install-boot
 
 Принимаются оригинальные патчи и pull request под MIT, а также обсуждения и отчёты измерений. [Как участвовать](CONTRIBUTING.md).
 
+Планы и идеи: [ROADMAP_RU.md](ROADMAP_RU.md)
+
 ## Поддержать проект 🐕
 
 Если проект тебе пригодился, можно закинуть немного Dogecoin:

@@ -163,6 +163,8 @@ Run `python3 tools/check_bundle.py` to verify hashes, embedded helper identity a
 
 The link patch is above. The open questions are the fourth HBM stack and the live SM count, plus a full-capacity VRAM run. Original code contributions are welcome under MIT. See [CONTRIBUTING.md](CONTRIBUTING.md). Please include failed trials and restoration status as well as successful output.
 
+Roadmap: [ROADMAP.md](ROADMAP.md)
+
 Original project code and documentation are licensed under [MIT](LICENSE), copyright 2026 **6Robert123**. Historical archive and embedded-helper exclusions are described in [NOTICE.md](NOTICE.md).
 
 Identifying fields in evidence copies are redacted ([data/provenance policy](docs/DATA_POLICY.md)).

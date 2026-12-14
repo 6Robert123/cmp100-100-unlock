@@ -30,6 +30,7 @@
 - Память: быстрая проверка покрыла 11264 МиБ без ошибок. Это не полный тест 12 ГиБ.
 - Четвёртый стек HBM выключен. Живое число SM на этой конфигурации заново не мерили (старая проверка насчитала 48 SM на одной карте).
 - Если карта перестала отвечать: полностью выключи машину и отключи питание. Не прошивай. Не повторяй цикл ширины в той же загрузке.
+- Версия `nvidia-smi` и библиотек NVIDIA должна совпадать с загруженным модулем ядра. Если userspace новее (`Driver/library version mismatch`), unit 12 ГиБ падает на проверке с `rc=18`, хотя 12 ГиБ уже включены. Обход: systemd drop-in с `Environment=LD_LIBRARY_PATH=<папка с библиотеками той же версии, что и модуль>` ([#9](https://github.com/6Robert123/cmp100-100-unlock/issues/9)).
 
 ## Как поставить
 
@@ -96,6 +97,14 @@ Gen2 и x16 на CMP 100-100 это работа сообщества. Без р
 - [@efwfwfewa151](https://github.com/efwfwfewa151): подсказал [cmp50hx-unlock](https://github.com/xrip/cmp50hx-unlock) от xrip и задавал вопросы про конденсаторы.
 - [@nimbler](https://github.com/nimbler): независимо повторил 12 ГиБ: [issue #4](https://github.com/6Robert123/cmp100-100-unlock/issues/4).
 - [@xrip](https://github.com/xrip): автор [cmp50hx-unlock](https://github.com/xrip/cmp50hx-unlock), который стал источником идей.
+
+**Кто что проверял**
+
+- 6Robert123: нативно Gen2 x16 и 12 ГиБ на распаянной карте в слоте x16; 2 ноября горячий `--apply` на двух CMP (6144 → 12288 МиБ).
+- [@NotebookKiller](https://github.com/NotebookKiller): 12 ГиБ в VM под Proxmox, в том числе с Windows-гостем ([#2](https://github.com/6Robert123/cmp100-100-unlock/issues/2)); Gen2 x8 и 12 ГиБ в VM ([#5](https://github.com/6Robert123/cmp100-100-unlock/issues/5)).
+- [@nimbler](https://github.com/nimbler): независимый повтор 12 ГиБ, полный тест памяти на 11136 МиБ ([#4](https://github.com/6Robert123/cmp100-100-unlock/issues/4)).
+- [@Anton559285](https://github.com/Anton559285): замеры патча Gen2 на CMP 100-100, P104 и P102 ([#1](https://github.com/6Robert123/cmp100-100-unlock/issues/1)).
+- [@AndreiDidWhat](https://github.com/AndreiDidWhat): нативно Gen2 x8 и 12 ГиБ на текущем main, карта без конденсаторов на линиях 14–15, слот x16 ([#8](https://github.com/6Robert123/cmp100-100-unlock/issues/8)); нашёл проблему с версией `nvidia-smi` ([#9](https://github.com/6Robert123/cmp100-100-unlock/issues/9)).
 
 И спасибо всем, кто гонял платы, присылал логи и спрашивал про эту карту!
 

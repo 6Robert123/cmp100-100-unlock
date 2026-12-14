@@ -30,6 +30,7 @@ Hi, I'm **6Robert123** 👋 This is a volatile Linux patch for the NVIDIA CMP 10
 - Memory: a quick check covered 11,264 MiB with no failures. That is not a full 12 GiB test.
 - The fourth HBM stack stays off. The live SM count on this configuration has not been measured again (an older check counted 48 SMs on one card).
 - If a card stops answering: power the machine off fully and unplug it. Do not flash. Do not repeat the width cycle in the same boot.
+- The `nvidia-smi` and NVIDIA library version must match the loaded kernel module. With a newer userspace (`Driver/library version mismatch`) the 12 GiB unit fails its check with `rc=18` even though 12 GiB is already on. Workaround: a systemd drop-in with `Environment=LD_LIBRARY_PATH=<library dir of the same version as the module>` ([#9](https://github.com/6Robert123/cmp100-100-unlock/issues/9)).
 
 ## Use the patch
 
@@ -96,6 +97,14 @@ Gen2 and x16 on the CMP 100-100 are a community effort. This patch wouldn't exis
 - [@efwfwfewa151](https://github.com/efwfwfewa151) pointed us to xrip's [cmp50hx-unlock](https://github.com/xrip/cmp50hx-unlock) and raised the capacitor questions.
 - [@nimbler](https://github.com/nimbler) independently replicated 12 GiB: [issue #4](https://github.com/6Robert123/cmp100-100-unlock/issues/4).
 - [@xrip](https://github.com/xrip) wrote [cmp50hx-unlock](https://github.com/xrip/cmp50hx-unlock), which inspired ideas here.
+
+**Who tested what**
+
+- 6Robert123: native Gen2 x16 and 12 GiB on a soldered card in an x16 slot; on November 2, hot `--apply` on two CMPs (6144 → 12288 MiB).
+- [@NotebookKiller](https://github.com/NotebookKiller): 12 GiB in a Proxmox VM, including a Windows guest ([#2](https://github.com/6Robert123/cmp100-100-unlock/issues/2)); Gen2 x8 and 12 GiB in a VM ([#5](https://github.com/6Robert123/cmp100-100-unlock/issues/5)).
+- [@nimbler](https://github.com/nimbler): independent 12 GiB replication, full memory test over 11136 MiB ([#4](https://github.com/6Robert123/cmp100-100-unlock/issues/4)).
+- [@Anton559285](https://github.com/Anton559285): Gen2 patch measurements on CMP 100-100, P104 and P102 ([#1](https://github.com/6Robert123/cmp100-100-unlock/issues/1)).
+- [@AndreiDidWhat](https://github.com/AndreiDidWhat): native Gen2 x8 and 12 GiB on current main, card without capacitors on lanes 14–15, x16 slot ([#8](https://github.com/6Robert123/cmp100-100-unlock/issues/8)); found the `nvidia-smi` version issue ([#9](https://github.com/6Robert123/cmp100-100-unlock/issues/9)).
 
 And thanks to everyone who tested boards, sent logs, and kept asking about this card!
 
